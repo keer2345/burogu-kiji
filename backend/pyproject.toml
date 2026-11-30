@@ -17,7 +17,7 @@ line-length = 88
 fix = true
 
 [tool.ruff.lint]
-# E/W: pycodestyle  F: pyflakes  B: bugbear（含 B008）  I: isort  UP: pyupgrade
+# E: pycodestyle  F: pyflakes  B: bugbear（含 B008）  I: isort  UP: pyupgrade
 select = ["E", "F", "I", "B", "UP"]
 
 [tool.ruff.lint.isort]
