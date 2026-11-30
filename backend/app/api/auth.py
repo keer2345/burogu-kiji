@@ -1,14 +1,11 @@
-from datetime import datetime, timedelta
+from fastapi import APIRouter
 
-from app.database import get_session
-from fastapi import APIRouter, Depends, HTTPException
-from sqlmodel import Session, select
-
+from app.deps import SessionDep
 from app.schemas import LoginRequest
 
 router = APIRouter(prefix="/api/auth", tags=["认证"])
 
 
 @router.post("/login")
-def login(req: LoginRequest, session: Session = Depends(get_session)):
+def login(req: LoginRequest, session: SessionDep):
     print("hello login session")

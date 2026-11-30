@@ -9,3 +9,31 @@ dependencies = [
     "psycopg[binary]>=3.3.9",
     "sqlmodel>=0.0.50",
 ]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+# ruff check 默认直接应用可自动修复的建议
+fix = true
+
+[tool.ruff.lint]
+# E/W: pycodestyle  F: pyflakes  B: bugbear（含 B008）  I: isort  UP: pyupgrade
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI 的 Depends/Query/Path 等就是「写在参数默认值里」的惯用法，B008 属误报。
+# 业务代码优先用 app/deps.py 的 Annotated 写法（SessionDep），此处仅作兜底，
+# 避免他人沿用 `session: Session = Depends(get_session)` 时刷警告。
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Query",
+    "fastapi.Path",
+    "fastapi.Body",
+    "fastapi.Header",
+    "fastapi.Cookie",
+    "fastapi.Form",
+    "fastapi.File",
+]
