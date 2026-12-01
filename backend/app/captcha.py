@@ -8,24 +8,31 @@
 - TTL 默认 120 秒，到期由 Redis 自动删除；
 - 校验用 GETDEL 原子取走 —— 同一个 captchaId 只能成功用一次。
   否则拿到一张图就能对着那一刻的答案反复试，"时效"也就名存实亡了。
+
+存储与标识：
+- 键名 `burogu:captcha:<captcha_id>`（`burogu:` 是项目级前缀，见 `app/cache.py`）；
+- captcha_id 是 uuid4 的十六进制形式（去掉连字符，32 位）。
 """
 
 import base64
 import io
 import random
 import secrets
+import uuid
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from app.cache import get_redis
+from app.cache import get_redis, redis_key
 from app.config import CAPTCHA_LENGTH, CAPTCHA_TTL_SECONDS
 
 # 去掉 0/O、1/I/L 这类肉眼易混的字符：验证码是用来"看"的，
 # 因为字形歧义让用户反复重试，比提高字符集更能拖累体验。
 _CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
-_KEY_PREFIX = "captcha:"
+# 业务名。实际键名由 cache.redis_key 拼成 `burogu:captcha:<id>`，
+# 前缀统一由 cache 模块负责，这里不再自己拼。
+_KEY_PREFIX = "captcha"
 
 # 按顺序取第一个能加载的字体；都失败则退回 Pillow 内置位图字体，
 # 界面会难看一点，但验证码功能不受影响。
@@ -92,7 +99,9 @@ def create_captcha() -> tuple[str, str]:
     不用再多一个需要鉴权的图片接口。
     """
     code = new_code()
-    captcha_id = secrets.token_urlsafe(16)
+    # uuid4 的十六进制形式（去掉连字符，32 位）：纯十六进制字符，
+    # 放进 URL、日志、Redis 键里都不需要再做转义，也不会出现大小写歧义。
+    captcha_id = uuid.uuid4().hex
     get_redis().set(_key(captcha_id), code, ex=CAPTCHA_TTL_SECONDS)
     png = render_png(code)
     return captcha_id, "data:image/png;base64," + base64.b64encode(png).decode()
@@ -115,7 +124,8 @@ def consume_captcha(captcha_id: str, answer: str) -> bool:
 
 
 def _key(captcha_id: str) -> str:
-    return f"{_KEY_PREFIX}{captcha_id}"
+    """Redis 键：`burogu:captcha:<captcha_id>`（前缀由 cache 模块统一加）。"""
+    return redis_key(_KEY_PREFIX, captcha_id)
 
 
 def _color(rnd: random.Random, low: int, high: int) -> tuple[int, int, int]:

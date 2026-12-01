@@ -21,6 +21,20 @@ logger = logging.getLogger(__name__)
 # 2 秒足够本地/内网往返，超时应该视为故障而不是慢。
 _TIMEOUT = 2.0
 
+# 键名前缀（项目级约定）：本项目写入 Redis 的键一律以它开头，后面再接
+# 「业务名:标识」。本机或共享实例上常有别的应用共用同一个 db0，
+# 加了前缀才能放心用 `KEYS burogu:*` 查看/清理，也不会误删别人的键。
+KEY_PREFIX = "burogu:"
+
+
+def redis_key(*parts: str) -> str:
+    """拼装带项目前缀的 Redis 键：`redis_key("captcha", cid)` → `burogu:captcha:<cid>`。
+
+    统一走这个函数而不是到处手写 f-string，前缀以后要改只改一处。
+    """
+    return KEY_PREFIX + ":".join(p.strip(":") for p in parts if p)
+
+
 _client: redis.Redis | None = None
 _lock = threading.Lock()
 
