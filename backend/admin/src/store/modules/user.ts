@@ -99,20 +99,29 @@ export const useUserStore = defineStore("pure-user", {
           });
       });
     },
+    /**
+     * 通知后端吊销当前浏览器持有的令牌（尽力而为，不等待结果）
+     *
+     * 必须在 `removeToken()` / `storageLocal().clear()` **之前**调用：
+     * 内部依赖 `getToken()` 读取令牌，本地清理之后就什么都拿不到了。
+     *
+     * 不 await 是刻意的：登出/强制下线必须立刻完成，断网或令牌已过期
+     * 都不该把用户卡在页面上。失败也只是「服务端那枚令牌留到 exp 自然失效」，
+     * 与不调用时的行为一致，不会更差。
+     */
+    revokeCurrentTokens() {
+      const token = getToken();
+      if (!token?.accessToken && !token?.refreshToken) return;
+      logoutApi({
+        accessToken: token.accessToken,
+        refreshToken: token.refreshToken
+      }).catch(() => {
+        /* 静默失败：本地清理照常进行 */
+      });
+    },
     /** 登出（先通知后端吊销令牌，再清理本地状态） */
     logOut() {
-      // 不 await：登出必须立刻完成，后端吊销是尽力而为 ——
-      // 断网、令牌已过期都不该把用户卡在页面上。
-      // 后端侧令牌要么已被吊销，要么本来就到期失效，不存在「留着更安全」的情况。
-      const token = getToken();
-      if (token?.accessToken || token?.refreshToken) {
-        logoutApi({
-          accessToken: token.accessToken,
-          refreshToken: token.refreshToken
-        }).catch(() => {
-          /* 静默失败：本地清理照常进行 */
-        });
-      }
+      this.revokeCurrentTokens();
       this.username = "";
       this.roles = [];
       this.permissions = [];

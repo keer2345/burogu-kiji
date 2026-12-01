@@ -7,6 +7,7 @@ import { buildHierarchyTree } from "@/utils/tree";
 import remainingRouter from "./modules/remaining";
 import { useMultiTagsStoreHook } from "@/store/modules/multiTags";
 import { usePermissionStoreHook } from "@/store/modules/permission";
+import { useUserStoreHook } from "@/store/modules/user";
 import {
   isUrl,
   openLink,
@@ -212,6 +213,14 @@ router.beforeEach((to: ToRouteType, _from) => {
       if (whiteList.indexOf(to.path) !== -1) {
         return true;
       } else {
+        /**
+         * 走到这里说明「multiple-tabs cookie 或 user-info 已失效」，但令牌**未必**
+         * 已过期：未勾「记住我」时 multiple-tabs 是 session cookie（见 utils/auth.ts），
+         * 关浏览器即消失，而 localStorage 里那枚 refreshToken 最长还有 7 天有效期。
+         * 直接 removeToken() 会把它静默丢弃 —— 服务端仍认，只是本地不再持有。
+         * 所以先尽力吊销一次；这里是同步守卫，不能 await，失败不影响跳转。
+         */
+        useUserStoreHook().revokeCurrentTokens();
         removeToken();
         return { path: "/login" };
       }
