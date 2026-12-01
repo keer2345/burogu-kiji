@@ -4,10 +4,10 @@ from fastapi import APIRouter
 
 from app.api.auth import router as auth_router
 from app.api.categories import router as categories_router
+from app.api.friend_links import router as friend_links_router
 from app.api.posts import router as posts_router
 from app.api.site_config import router as site_config_router
 from app.api.tags import router as tags_router
-from app.api.friend_links import router as friend_links_router
 
 api_router = APIRouter()
 

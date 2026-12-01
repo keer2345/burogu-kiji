@@ -1,4 +1,4 @@
-"""分类 / 标签 / 文章 / 站点配置 / 点赞 全链路回归检查。
+"""分类 / 标签 / 文章 / 站点配置 / 友链 / 点赞 全链路回归检查。
 
 需要先起服务（脚本会往库里写测试数据，跑完自动清理）：
 
@@ -45,6 +45,7 @@ if str(_BACKEND_DIR) not in sys.path:
 from app.database import engine  # noqa: E402
 from app.models import (  # noqa: E402
     Category,
+    FriendLink,
     Post,
     PostLike,
     PostTag,
@@ -132,11 +133,15 @@ def cleanup() -> None:
                 s.delete(tag)
         for row in s.exec(select(SiteConfig).where(SiteConfig.key.like("e2e_%"))).all():
             s.delete(row)
+        for link in s.exec(
+            select(FriendLink).where(FriendLink.name.like("E2E%"))
+        ).all():
+            s.delete(link)
         s.commit()
 
 
 def counts() -> dict[str, int]:
-    models = (Category, Tag, Post, PostTag, PostLike, SiteConfig)
+    models = (Category, Tag, Post, PostTag, PostLike, SiteConfig, FriendLink)
     with Session(engine) as s:
         return {m.__name__: len(s.exec(select(m)).all()) for m in models}
 
@@ -549,6 +554,152 @@ def check_site_config(c: httpx.Client, h: dict, chk: Checker) -> None:
     )
 
 
+def check_friend_links(c: httpx.Client, h: dict, chk: Checker) -> None:
+    """友链：公开读只给已审核、写要登录、URL 归一化与去重。
+
+    盯的是两处曾经出过的问题：时间列少了 `sa_type` 会让写入 500；
+    `FriendLinkCreate` 漏声明 `is_approved` 时，前端新建表单里勾了「已审核」
+    会被 Pydantic 静默丢弃，友链落在待审核状态，而公开列表只返回已审核的
+    —— 表现就是"建完看不见"。
+    """
+    print("== 友链 ==")
+    name = "E2E 友链"
+    url = "https://e2e.example.com"
+
+    r = c.get("/api/friend-links")
+    chk(
+        "匿名读公开列表 200",
+        r.status_code == 200 and isinstance(r.json(), list),
+        r.text[:100],
+    )
+    chk("匿名读后台列表 401", c.get("/api/friend-links/admin").status_code == 401)
+    chk(
+        "匿名新建 401",
+        c.post("/api/friend-links", json={"name": name, "url": url}).status_code == 401,
+    )
+
+    r = c.post("/api/friend-links", json={"name": name, "url": url}, headers=h)
+    pending = r.json() if r.status_code == 201 else {}
+    chk(
+        "新建 201 且返回时间字段（时间列不再 500）",
+        r.status_code == 201
+        and bool(pending.get("created_at"))
+        and bool(pending.get("updated_at")),
+        f"{r.status_code} {r.text[:120]}",
+    )
+    chk("不传 is_approved 时默认待审核", pending.get("is_approved") is False)
+    pending_id = pending.get("id")
+    chk(
+        "待审核的不出现在公开列表",
+        pending_id not in {x["id"] for x in c.get("/api/friend-links").json()},
+    )
+
+    r = c.post(
+        "/api/friend-links",
+        json={
+            "name": "E2E 友链已审核",
+            "url": "https://e2e-ok.example.com",
+            "is_approved": True,
+            "sort": 5,
+        },
+        headers=h,
+    )
+    approved = r.json() if r.status_code == 201 else {}
+    chk(
+        "新建时显式 is_approved=true 生效",
+        r.status_code == 201 and approved.get("is_approved") is True,
+        f"{r.status_code} {r.text[:120]}",
+    )
+    approved_id = approved.get("id")
+    chk(
+        "已审核的出现在公开列表",
+        approved_id in {x["id"] for x in c.get("/api/friend-links").json()},
+    )
+    admin_ids = {x["id"] for x in c.get("/api/friend-links/admin", headers=h).json()}
+    chk("后台列表同时含待审核与已审核", {pending_id, approved_id} <= admin_ids)
+
+    r = c.post(
+        "/api/friend-links",
+        json={"name": "E2E 重复", "url": "HTTPS://E2E-OK.example.com"},
+        headers=h,
+    )
+    chk("同一链接重复添加 409（大小写不敏感）", r.status_code == 409, r.text[:120])
+
+    r = c.post(
+        "/api/friend-links",
+        json={"name": "E2E 无协议", "url": "e2e.example.com"},
+        headers=h,
+    )
+    chk("缺少 http(s) 协议的链接 400", r.status_code == 400, r.text[:120])
+
+    r = c.post(
+        "/api/friend-links",
+        json={"name": "   ", "url": "https://e2e-blank.example.com"},
+        headers=h,
+    )
+    chk("纯空白名称 400", r.status_code == 400, r.text[:120])
+
+    r = c.post(
+        "/api/friend-links",
+        json={"name": "E2E" + "x" * 120, "url": "https://e2e-long.example.com"},
+        headers=h,
+    )
+    chk("超长名称 422", r.status_code == 422, r.text[:100])
+
+    r = c.put(f"/api/friend-links/{pending_id}", json={"sort": 3}, headers=h)
+    chk(
+        "只改 sort 时名称与审核状态不变",
+        r.status_code == 200
+        and r.json().get("name") == name
+        and r.json().get("sort") == 3
+        and r.json().get("is_approved") is False,
+        r.text[:160],
+    )
+
+    r = c.put(
+        f"/api/friend-links/{pending_id}",
+        json={"name": None, "description": "改过的说明"},
+        headers=h,
+    )
+    chk(
+        "显式传 null 视同不改（不把非空列置空）",
+        r.status_code == 200
+        and r.json().get("name") == name
+        and r.json().get("description") == "改过的说明",
+        r.text[:160],
+    )
+
+    r = c.put(f"/api/friend-links/{pending_id}", json={"is_approved": True}, headers=h)
+    chk(
+        "审核通过后出现在公开列表",
+        r.status_code == 200
+        and pending_id in {x["id"] for x in c.get("/api/friend-links").json()},
+    )
+
+    r = c.put(
+        f"/api/friend-links/{pending_id}",
+        json={"url": "https://e2e-ok.example.com"},
+        headers=h,
+    )
+    chk("改成别的记录已在用的链接 409", r.status_code == 409, r.text[:120])
+
+    r = c.put("/api/friend-links/999999", json={"sort": 1}, headers=h)
+    chk("更新不存在的友链 404", r.status_code == 404, r.text[:100])
+
+    sorts = [x["sort"] for x in c.get("/api/friend-links").json()]
+    chk("公开列表按 sort 升序", sorts == sorted(sorts), str(sorts))
+
+    chk(
+        "删除 200",
+        c.delete(f"/api/friend-links/{pending_id}", headers=h).status_code == 200,
+    )
+    chk(
+        "重复删除 404",
+        c.delete(f"/api/friend-links/{pending_id}", headers=h).status_code == 404,
+    )
+    c.delete(f"/api/friend-links/{approved_id}", headers=h)
+
+
 def check_login_untouched(c: httpx.Client, chk: Checker) -> None:
     """登录接口只要求「行为没变」，不绑定具体状态码。
 
@@ -605,6 +756,7 @@ def main(argv: list[str] | None = None) -> int:
             tag = check_tags(c, h, chk)
             post = check_posts(c, h, cat, chk)
             check_site_config(c, h, chk)
+            check_friend_links(c, h, chk)
             check_likes(c, h, ha, post, chk)
             check_relations(c, h, cat, tag, post, chk)
             check_login_untouched(c, chk)

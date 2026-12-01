@@ -13,6 +13,11 @@ from app.schemas.auth import (
     UserInfo,
 )
 from app.schemas.category import CategoryCreate, CategoryOut, CategoryUpdate
+from app.schemas.friend_link import (
+    FriendLinkCreate,
+    FriendLinkOut,
+    FriendLinkUpdate,
+)
 from app.schemas.post import PostCreate, PostDetail, PostOut, PostUpdate
 from app.schemas.site_config import (
     SiteConfigCreate,
@@ -44,6 +49,9 @@ __all__ = [
     "TagCreate",
     "TagUpdate",
     "TagOut",
+    "FriendLinkCreate",
+    "FriendLinkUpdate",
+    "FriendLinkOut",
     "SiteConfigCreate",
     "SiteConfigUpdate",
     "SiteConfigOut",

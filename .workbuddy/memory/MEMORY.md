@@ -49,12 +49,16 @@ cd backend/admin && pnpm build && cd -
   与 `pnpm exec vue-tsc --noEmit --skipLibCheck`（仓库有 18 处既有类型报错，
   只看本次改动文件是否为 0）。
 
-## 四、推送约定（硬性要求）
+## 四、分支与推送约定（硬性要求）
 
-**只推送 `main` 分支**，`dev` 等本地分支不上传。
+**合并进 `main` 和推送都由用户本人执行，AI 一律不要做。**
 
-- 远程：`origin` → `https://github.com/keer2345/burogu-kiji.git`
-  （地址已配好，不要改成 `burogu-kiji-`，那个带尾连字符的名字是以前的笔误）。
-- 推送命令统一用 `git push`，不加 `--all` / `--mirror` / `--tags`；
-  要推别的分支必须单独显式指定并先跟用户确认。
-- 首次绑定上游用 `git push -u origin main`，之后 `git push` 即可。
+- 不要 `git checkout main` / `git switch main`，不要 `git merge` 到 `main`，
+  也不要执行 `git push`（任何形式）。改完就在 `dev` 上提交，
+  然后在回复里告诉用户「`main` 待你合并推送」即可。
+- 理由：主线什么时候同步、要不要推远程由用户掌握节奏；之前我做完
+  `git checkout main && git merge --ff-only dev && git push` 的做法已被叫停。
+- 远程地址只作说明用：`origin` 是 `https://github.com/keer2345/burogu-kiji.git`
+  （不是带尾连字符的 `burogu-kiji-`，那是早期笔误）。
+- 用户自己推送时只推 `main`，`dev` 等本地分支不上传；不加
+  `--all` / `--mirror` / `--tags`。
