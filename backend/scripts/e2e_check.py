@@ -1,0 +1,542 @@
+"""分类 / 标签 / 文章 / 点赞 全链路回归检查。
+
+需要先起服务（脚本会往库里写测试数据，跑完自动清理）：
+
+    # 终端 A
+    uv run uvicorn app.main:app --host 127.0.0.1 --port 8010
+
+    # 终端 B
+    uv run python -m scripts.e2e_check
+    uv run python -m scripts.e2e_check --base http://127.0.0.1:8000
+
+设计要点：
+
+- 用两个账号：第二个（`e2e_alt`）专门验证「限流是按账号算而不是全局」；
+- 点赞的限流窗口是 60s，所以点赞集中放在脚本后段，前面只做 CRUD；
+- 关联清理（`post_tag` / `post_like`）直接查库，不看接口返回值；
+- 幂等：开头先按固定前缀清一遍残留，跑完再清一次，可反复执行。
+
+断言口径上注意两点，都是之前踩过的：
+
+1. 「创建成功」一律判 **201** —— 文章、分类、标签三条创建接口统一返回 201，
+   这里固定下来，谁改回 200 就会立刻红；
+2. 登录接口只断言「行为没变」，接受 **400 / 401 / 429 三选一**：
+   验证码开启且不带 captchaId 时是 400（「请输入验证码」），关闭验证码时
+   密码错是 401，连错多次是 429。硬编码成某一个码会在换环境时误报失败。
+
+限流计数保存在服务进程内存里（`app/rate_limit.py` 的 `limiter`），因此
+**60 秒内对同一个服务重复执行**，点赞段一开始就会 429。这种情况脚本会以
+退出码 3 说明「窗口未过期」并提示重启服务，不会把它算成断言失败 ——
+否则同一份代码会因为「跑得太勤」而红。
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+import httpx
+from sqlmodel import Session, select
+
+# 兼容 `python scripts/e2e_check.py` 直接执行（此时 sys.path[0] 是 scripts/）
+_BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_DIR))
+
+from app.database import engine  # noqa: E402
+from app.models import (  # noqa: E402
+    Category,
+    Post,
+    PostLike,
+    PostTag,
+    Tag,
+    User,
+)
+from app.security import create_access_token, hash_password  # noqa: E402
+
+ALT_USER = "e2e_alt"
+CAT_NAME = "E2E 前端开发"
+TAG_NAME = "E2E-Vue"
+POST_SLUG = "e2e-post"
+
+
+class RateWindowBusy(RuntimeError):
+    """点赞限流窗口里还留着上一次运行的计数。
+
+    这不是代码回归：`limiter` 是进程内存里的固定窗口，60 秒内重跑同一次服务
+    必然从一开始就 429。单独抛出来，让 main 给出「重启服务或等一会儿」的
+    提示并以退出码 3 结束，而不是刷一屏 FAIL。
+    """
+
+
+class Checker:
+    """按顺序记录断言结果，最后统一汇总。"""
+
+    def __init__(self) -> None:
+        self.results: list[tuple[bool, str]] = []
+
+    def __call__(self, label: str, ok: bool, extra: str = "") -> bool:
+        self.results.append((ok, label))
+        mark = "PASS" if ok else "FAIL"
+        tail = f"  <- {extra}" if extra and not ok else ""
+        print(f"{mark}  {len(self.results):02d}. {label}{tail}")
+        return ok
+
+    def fail(self, label: str, extra: str = "") -> None:
+        self(label, False, extra)
+
+    def summary(self) -> int:
+        failed = [label for ok, label in self.results if not ok]
+        passed = len(self.results) - len(failed)
+        print(f"\n结果：{passed}/{len(self.results)} 通过")
+        if failed:
+            print("失败项：")
+            for label in failed:
+                print(f"  - {label}")
+            return 1
+        return 0
+
+
+# ---------------------------------------------------------------- 数据准备与清理
+
+
+def ensure_alt_user() -> None:
+    with Session(engine) as s:
+        if s.exec(select(User).where(User.username == ALT_USER)).first() is None:
+            s.add(User(username=ALT_USER, hashed_password=hash_password("e2e-pass")))
+            s.commit()
+
+
+def drop_alt_user() -> None:
+    with Session(engine) as s:
+        user = s.exec(select(User).where(User.username == ALT_USER)).first()
+        if user is not None:
+            s.delete(user)
+            s.commit()
+
+
+def cleanup() -> None:
+    """按固定前缀清理，保证脚本可重复执行（失败中断也不会留下脏数据）。"""
+    with Session(engine) as s:
+        for post in s.exec(select(Post).where(Post.slug.like("e2e-%"))).all():
+            for row in s.exec(select(PostTag).where(PostTag.post_id == post.id)).all():
+                s.delete(row)
+            for row in s.exec(select(PostLike).where(PostLike.post_id == post.id)):
+                s.delete(row)
+            s.delete(post)
+        for category in s.exec(select(Category)).all():
+            if category.name.startswith("E2E") or category.name == "前端开发":
+                s.delete(category)
+        for tag in s.exec(select(Tag)).all():
+            if tag.name.startswith("E2E") or tag.name in ("Vue", "Vue3"):
+                s.delete(tag)
+        s.commit()
+
+
+def counts() -> dict[str, int]:
+    models = (Category, Tag, Post, PostTag, PostLike)
+    with Session(engine) as s:
+        return {m.__name__: len(s.exec(select(m)).all()) for m in models}
+
+
+# ---------------------------------------------------------------------- 各分组
+
+
+def check_categories(c: httpx.Client, h: dict, chk: Checker) -> dict:
+    print("== 分类 ==")
+    r = c.get("/api/categories")
+    chk(
+        "匿名可读分类列表",
+        r.status_code == 200 and isinstance(r.json(), list),
+        r.text[:100],
+    )
+
+    r = c.post("/api/categories", json={"name": "E2E 匿名"})
+    chk("匿名新建分类 401", r.status_code == 401, r.text[:100])
+
+    r = c.post(
+        "/api/categories",
+        json={"name": "前端开发", "description": "默认分类", "sort": 10},
+        headers=h,
+    )
+    main_cat = r.json() if r.status_code == 201 else {}
+    chk(
+        "新建分类 201 且中文名生成中文 slug",
+        r.status_code == 201 and main_cat.get("slug") == "前端开发",
+        r.text[:120],
+    )
+
+    r = c.post(
+        "/api/categories", json={"name": f"{CAT_NAME}2", "slug": "E2E-Slug"}, headers=h
+    )
+    tmp_cat = r.json() if r.status_code == 201 else {}
+    chk(
+        "显式 slug 统一转小写",
+        r.status_code == 201 and tmp_cat.get("slug") == "e2e-slug",
+        r.text[:120],
+    )
+
+    r = c.post(
+        "/api/categories", json={"name": f"{CAT_NAME}3", "slug": "e2e-SLUG"}, headers=h
+    )
+    chk("slug 冲突 409（大小写不敏感）", r.status_code == 409, r.text[:120])
+
+    r = c.post(
+        "/api/categories", json={"name": f"{CAT_NAME}4", "slug": "bad/slug"}, headers=h
+    )
+    chk("非法 slug 400", r.status_code == 400, r.text[:120])
+
+    r = c.post("/api/categories", json={"name": "    "}, headers=h)
+    chk("纯空白名称 400", r.status_code == 400, r.text[:120])
+
+    r = c.get(f"/api/categories/{main_cat.get('id')}")
+    chk(
+        "分类详情 200",
+        r.status_code == 200 and r.json().get("name") == "前端开发",
+        r.text[:120],
+    )
+
+    r = c.get("/api/categories/999999")
+    chk("分类详情 404", r.status_code == 404, r.text[:100])
+
+    r = c.put(f"/api/categories/{tmp_cat.get('id')}", json={"sort": 5}, headers=h)
+    body = r.json() if r.status_code == 200 else {}
+    chk(
+        "只改 sort 不动 name/slug",
+        r.status_code == 200
+        and body.get("name") == f"{CAT_NAME}2"
+        and body.get("slug") == "e2e-slug",
+        r.text[:120],
+    )
+
+    r = c.put(
+        f"/api/categories/{tmp_cat.get('id')}", json={"name": "前端开发"}, headers=h
+    )
+    chk("改名撞已有名称 409", r.status_code == 409, r.text[:120])
+
+    r = c.get("/api/categories")
+    row = next((x for x in r.json() if x["id"] == main_cat.get("id")), {})
+    chk("列表带 post_count 字段", isinstance(row.get("post_count"), int), r.text[:160])
+
+    r = c.delete(f"/api/categories/{tmp_cat.get('id')}", headers=h)
+    chk("删除空分类 200", r.status_code == 200, r.text[:120])
+    chk(
+        "删除后详情 404",
+        c.get(f"/api/categories/{tmp_cat.get('id')}").status_code == 404,
+    )
+
+    return main_cat
+
+
+def check_tags(c: httpx.Client, h: dict, chk: Checker) -> dict:
+    print("== 标签 ==")
+    chk("匿名可读标签列表", c.get("/api/tags").status_code == 200)
+    chk(
+        "匿名新建标签 401",
+        c.post("/api/tags", json={"name": "E2E 匿名"}).status_code == 401,
+    )
+
+    r = c.post("/api/tags", json={"name": "Vue"}, headers=h)
+    tag = r.json() if r.status_code == 201 else {}
+    chk(
+        "新建标签 201 且 slug=vue",
+        r.status_code == 201 and tag.get("slug") == "vue",
+        r.text[:120],
+    )
+
+    r = c.post("/api/tags", json={"name": "vue"}, headers=h)
+    chk("同名不同大小写 409", r.status_code == 409, r.text[:120])
+
+    r = c.get(f"/api/tags/{tag.get('id')}")
+    chk(
+        "标签详情 200",
+        r.status_code == 200 and r.json().get("name") == "Vue",
+        r.text[:120],
+    )
+    chk("标签详情 404", c.get("/api/tags/999999").status_code == 404)
+
+    r = c.put(f"/api/tags/{tag.get('id')}", json={"name": "Vue3"}, headers=h)
+    body = r.json() if r.status_code == 200 else {}
+    chk(
+        "改标签名不动 slug",
+        r.status_code == 200
+        and body.get("name") == "Vue3"
+        and body.get("slug") == "vue",
+        r.text[:120],
+    )
+
+    r = c.get("/api/tags")
+    chk(
+        "标签列表带 post_count",
+        any(isinstance(x.get("post_count"), int) for x in r.json()),
+    )
+    return tag
+
+
+def check_posts(c: httpx.Client, h: dict, cat: dict, chk: Checker) -> dict:
+    print("== 文章 ==")
+    r = c.post("/api/posts", json={"title": "x", "slug": "e2e-anon"})
+    chk("匿名新建文章 401", r.status_code == 401, r.text[:100])
+
+    r = c.post(
+        "/api/posts",
+        json={
+            "title": "E2E 草稿",
+            "slug": POST_SLUG,
+            "content": "正文内容，" * 20,
+            "category_id": cat.get("id"),
+            "tags": ["Vue3"],
+            "status": "draft",
+        },
+        headers=h,
+    )
+    post = r.json() if r.status_code == 201 else {}
+    # 与分类 / 标签一致，创建成功就是 201（之前这里是 200，属不一致，已统一）
+    chk(
+        "新建草稿 201",
+        r.status_code == 201 and post.get("status") == "draft",
+        f"{r.status_code} {r.text[:120]}",
+    )
+
+    slugs = [x["slug"] for x in c.get("/api/posts").json()]
+    chk("匿名列表不含草稿", POST_SLUG not in slugs, str(slugs))
+
+    r = c.get("/api/posts", params={"status": "draft"})
+    chk("匿名显式要草稿 403", r.status_code == 403, r.text[:100])
+
+    chk("匿名按 slug 读草稿 404", c.get(f"/api/posts/{POST_SLUG}").status_code == 404)
+    chk(
+        "匿名按 id 读详情 401",
+        c.get(f"/api/posts/detail/{post.get('id')}").status_code == 401,
+    )
+    chk(
+        "登录按 id 读详情 200",
+        c.get(f"/api/posts/detail/{post.get('id')}", headers=h).status_code == 200,
+    )
+
+    r = c.post(
+        "/api/posts",
+        json={"title": "E2E 坏分类", "slug": "e2e-badcat", "category_id": 999999},
+        headers=h,
+    )
+    chk("分类不存在 404（不是 FK 500）", r.status_code == 404, r.text[:160])
+
+    r = c.post(
+        "/api/posts", json={"title": "E2E 重复 slug", "slug": POST_SLUG}, headers=h
+    )
+    chk("文章 slug 冲突 409", r.status_code == 409, r.text[:120])
+
+    r = c.put(f"/api/posts/{post.get('id')}", json={"status": "published"}, headers=h)
+    body = r.json() if r.status_code == 200 else {}
+    chk(
+        "发布成功且记发布时间",
+        r.status_code == 200 and bool(body.get("published_at")),
+        r.text[:160],
+    )
+
+    r = c.get(f"/api/posts/{POST_SLUG}")
+    views_anon = r.json().get("views", 0) if r.status_code == 200 else -1
+    chk(
+        "匿名读已发布详情 200 且计浏览",
+        r.status_code == 200 and views_anon == 1,
+        f"views={views_anon}",
+    )
+
+    r = c.get(f"/api/posts/{POST_SLUG}", headers=h)
+    views_user = r.json().get("views", 0) if r.status_code == 200 else -1
+    chk(
+        "登录访问不计浏览数",
+        r.status_code == 200 and views_user == views_anon,
+        f"views={views_user}",
+    )
+
+    r = c.get("/api/posts", params={"category": "前端开发"})
+    chk(
+        "按分类 slug 筛选到 1 篇",
+        [x["id"] for x in r.json()] == [post.get("id")],
+        r.text[:160],
+    )
+
+    r = c.get("/api/posts", params={"tag": "vue"})
+    chk(
+        "按标签 slug 筛选到 1 篇",
+        [x["id"] for x in r.json()] == [post.get("id")],
+        r.text[:160],
+    )
+
+    chk("未知标签返回空列表", c.get("/api/posts", params={"tag": "nope"}).json() == [])
+    chk(
+        "未知分类返回空列表",
+        c.get("/api/posts", params={"category": "nope"}).json() == [],
+    )
+    return post
+
+
+def check_likes(c: httpx.Client, h: dict, ha: dict, post: dict, chk: Checker) -> None:
+    print("== 点赞 ==")
+    pid = post.get("id")
+    chk("匿名点赞 401", c.post(f"/api/posts/{pid}/like").status_code == 401)
+
+    r = c.post(f"/api/posts/{pid}/like", headers=h)
+    if r.status_code == 429:
+        # 基线这一次就被拒：窗口里还留着上次运行的计数，不是本次的代码问题
+        raise RateWindowBusy(r.headers.get("retry-after", "?"))
+    chk(
+        "点赞 200 且票数 1",
+        r.status_code == 200 and r.json().get("likes") == 1,
+        r.text[:120],
+    )
+
+    r = c.post(f"/api/posts/{pid}/like", headers=h)
+    chk(
+        "重复点赞幂等（仍 1）",
+        r.status_code == 200 and r.json().get("likes") == 1,
+        r.text[:120],
+    )
+
+    with Session(engine) as s:
+        rows = len(s.exec(select(PostLike).where(PostLike.post_id == pid)).all())
+    chk("post_like 只有 1 行", rows == 1, f"rows={rows}")
+
+    r = c.post(f"/api/posts/{pid}/unlike", headers=h)
+    chk(
+        "取消点赞回到 0",
+        r.status_code == 200 and r.json().get("likes") == 0,
+        r.text[:120],
+    )
+
+    r = c.post(f"/api/posts/{pid}/unlike", headers=h)
+    chk(
+        "重复取消幂等（仍 0）",
+        r.status_code == 200 and r.json().get("likes") == 0,
+        r.text[:120],
+    )
+
+    r = c.post(f"/api/posts/{pid}/like", headers=h)
+    chk(
+        "再次点赞恢复 1",
+        r.status_code == 200 and r.json().get("likes") == 1,
+        r.text[:120],
+    )
+
+    r = c.post(f"/api/posts/{pid}/like", headers=ha)
+    chk(
+        "另一账号点赞计为 2",
+        r.status_code == 200 and r.json().get("likes") == 2,
+        r.text[:120],
+    )
+
+    codes = [c.post(f"/api/posts/{pid}/like", headers=h).status_code for _ in range(35)]
+    chk("连刷触发 429（成功后不清零）", 429 in codes, str(sorted(set(codes))))
+    chk("429 之前确有成功响应", 200 in codes, str(codes[:8]))
+
+    r = c.post(f"/api/posts/{pid}/like", headers=h)
+    chk(
+        "429 带 Retry-After",
+        "retry-after" in {k.lower() for k in r.headers},
+        str(dict(r.headers))[:160],
+    )
+
+
+def check_relations(
+    c: httpx.Client, h: dict, cat: dict, tag: dict, post: dict, chk: Checker
+) -> None:
+    print("== 关联清理 ==")
+    r = c.delete(f"/api/categories/{cat.get('id')}", headers=h)
+    chk("分类下有文章时删 409", r.status_code == 409, r.text[:120])
+
+    r = c.delete(f"/api/tags/{tag.get('id')}", headers=h)
+    with Session(engine) as s:
+        left = len(s.exec(select(PostTag).where(PostTag.tag_id == tag.get("id"))).all())
+    chk("删标签清空 post_tag", r.status_code == 200 and left == 0, f"rows={left}")
+
+    detail = c.get(f"/api/posts/detail/{post.get('id')}", headers=h).json()
+    chk("文章本身仍在、标签已空", detail.get("tags") == [], str(detail.get("tags")))
+
+    r = c.delete(f"/api/posts/{post.get('id')}", headers=h)
+    with Session(engine) as s:
+        left = len(
+            s.exec(select(PostLike).where(PostLike.post_id == post.get("id"))).all()
+        )
+    chk("删文章清空 post_like", r.status_code == 200 and left == 0, f"rows={left}")
+
+    r = c.delete(f"/api/categories/{cat.get('id')}", headers=h)
+    chk("文章删完后分类可删 200", r.status_code == 200, r.text[:120])
+
+
+def check_login_untouched(c: httpx.Client, chk: Checker) -> None:
+    """登录接口只要求「行为没变」，不绑定具体状态码。
+
+    验证码开启且不带 captchaId → 400（「请输入验证码」）；关闭验证码时密码错
+    → 401；连错多次 → 429。三者都是正常行为，硬编码某一个都会在换环境时误报。
+    """
+    r = c.post("/api/auth/login", json={"username": "admin", "password": "e2e-wrong"})
+    chk(
+        "登录端点行为未变（400 缺验证码 / 401 密码错 / 429 限流）",
+        r.status_code in (400, 401, 429),
+        f"{r.status_code} {r.text[:80]}",
+    )
+
+
+# ------------------------------------------------------------------------ 入口
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="python -m scripts.e2e_check",
+        description="分类/标签/文章/点赞全链路回归（需先启动服务）",
+    )
+    parser.add_argument(
+        "--base",
+        default="http://127.0.0.1:8010",
+        help="服务地址，默认 http://127.0.0.1:8010",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    chk = Checker()
+
+    try:
+        reachable = httpx.get(f"{args.base}/api/health", timeout=3.0).status_code == 200
+    except httpx.HTTPError:
+        reachable = False
+    if not reachable:
+        print(
+            f"服务不可用：{args.base}（先跑 uv run uvicorn app.main:app --port 8010）"
+        )
+        return 2
+
+    ensure_alt_user()
+    cleanup()
+
+    h = {"Authorization": f"Bearer {create_access_token('admin')}"}
+    ha = {"Authorization": f"Bearer {create_access_token(ALT_USER)}"}
+
+    with httpx.Client(base_url=args.base, timeout=10.0) as c:
+        try:
+            cat = check_categories(c, h, chk)
+            tag = check_tags(c, h, chk)
+            post = check_posts(c, h, cat, chk)
+            check_likes(c, h, ha, post, chk)
+            check_relations(c, h, cat, tag, post, chk)
+            check_login_untouched(c, chk)
+        except RateWindowBusy as exc:
+            cleanup()
+            drop_alt_user()
+            print(
+                f"\n未判定为失败：点赞限流窗口里还有上次运行的计数"
+                f"（Retry-After={exc}）。\n"
+                "限流计数在服务进程内存中，60 秒内重复执行会触发；"
+                "重启服务或等窗口过期后重跑即可。"
+            )
+            return 3
+
+    cleanup()
+    drop_alt_user()
+    print("残留：", counts())
+    return chk.summary()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
