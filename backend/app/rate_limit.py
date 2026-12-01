@@ -122,6 +122,7 @@ def rate_limit(
     per_account: int | None = None,
     account_window: float = 300.0,
     account_key: Callable[[dict[str, Any]], str | None] | None = None,
+    reset_on_success: bool = True,
 ) -> Callable:
     """端点级限流装饰器。
 
@@ -138,8 +139,13 @@ def rate_limit(
     计数在进入端点之前完成，因此无论账号是否存在、密码对不对都会被计数，
     不会因为 429 的时机差异泄漏「用户名是否存在」。
 
-    校验通过（端点正常返回）时会把相关计数清零：合法用户偶尔输错几次、
-    随后登录成功，不应该继续背着前面的失败次数。
+    校验通过（端点正常返回）时会把相关计数清零 —— 这适合「只有失败才该被计数」
+    的认证场景：合法用户偶尔输错几次、随后登录成功，不该继续背着前面的失败次数。
+
+    `reset_on_success=False` 留给**每次调用都算数**的写操作（点赞、收藏之类）：
+    这类端点几乎总是正常返回，成功即清零等于完全没有限流 —— 计数永远停在 0，
+    只有被拒的那一刻才短暂累积。关掉后额度只在窗口里自然过期，要按操作的
+    真实上限来定 limit。
     """
     if not per_ip and not per_account:
         raise ValueError("rate_limit 至少需要配置 per_ip 或 per_account 之一")
@@ -183,6 +189,9 @@ def rate_limit(
             return keys
 
         def _release(keys: list[str]) -> None:
+            # 成功不清零时什么都不做：计数留给窗口自然过期
+            if not reset_on_success:
+                return
             for key in keys:
                 limiter.reset(key)
 

@@ -1,4 +1,4 @@
-from app.models.post import Category, Post, PostTag, Tag
+from app.models.post import Category, Post, PostLike, PostTag, Tag
 from app.models.user import User
 
 __all__ = [
@@ -7,4 +7,5 @@ __all__ = [
     "Category",
     "Tag",
     "PostTag",
+    "PostLike",
 ]

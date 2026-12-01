@@ -46,6 +46,25 @@ class PostTag(SQLModel, table=True):
     tag_id: int = Field(foreign_key="tag.id", primary_key=True, index=True)
 
 
+class PostLike(SQLModel, table=True):
+    """谁给哪篇文章点过赞 —— 点赞从"计数器 +1"改成"每人一票"。
+
+    没有这张表时，同一个请求连发一千次就能把 `Post.likes` 刷到一千，
+    而且事后分不清是谁点的。主键 (post_id, user_id) 让"一篇文章 + 一个用户"
+    最多一条记录：重复点赞天然幂等，刷不动。
+
+    `Post.likes` 退化为这张表的缓存计数 —— 每次写入后按实际行数重算，
+    这样历史脏数据（计数器与实际票数不符）会在下一次有人点赞时自愈，
+    也不会因为并发 +1/-1 漂移。
+    """
+
+    __tablename__ = "post_like"
+
+    post_id: int = Field(foreign_key="post.id", primary_key=True)
+    user_id: int = Field(foreign_key="user.id", primary_key=True, index=True)
+    created_at: datetime = Field(default_factory=_now, sa_type=_TIMESTAMP)
+
+
 class Post(SQLModel, table=True):
     __tablename__ = "post"
 

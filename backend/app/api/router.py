@@ -4,8 +4,11 @@ from fastapi import APIRouter
 
 from app.api.auth import router as auth_router
 from app.api.posts import router as posts_router
+from app.api.taxonomy import router_categories, router_tags
 
 api_router = APIRouter()
 
 api_router.include_router(auth_router)
 api_router.include_router(posts_router)
+api_router.include_router(router_categories)
+api_router.include_router(router_tags)

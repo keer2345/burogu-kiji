@@ -8,8 +8,10 @@
    现在分类一次取、标签一次 join 取，整页固定 3 次查询。
 3. 标签是全局复用的，同步时只重算**受影响**的那几个；原来每次同步都扫全表
    重算所有标签计数，标签一多就明显拖慢。
-4. 删文章必须先删 `post_tag`，否则留下孤儿关联行 —— SQLite 默认不校验外键时
-   看不出来，Postgres 在外键约束下会直接删不掉。
+4. 删文章必须先删 `post_tag` / `post_like`，否则留下孤儿关联行 —— SQLite 默认
+   不校验外键时看不出来，Postgres 在外键约束下会直接删不掉。
+5. 点赞不是"给计数器 +1"，而是往 `post_like` 插一条 (post_id, user_id)：
+   旧写法没有鉴权、没有去重，同一请求连发一千次就能把票数刷到一千。
 """
 
 from datetime import datetime
@@ -20,8 +22,9 @@ from sqlalchemy import func
 from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
 
-from app.models import Category, Post, PostTag, Tag
+from app.models import Category, Post, PostLike, PostTag, Tag
 from app.schemas import PostCreate, PostUpdate
+from app.services.taxonomy_service import slug_from_name, unique_slug
 
 # 标签名上限与 Tag.name 的 max_length 对齐：不提前拦，Postgres 会以
 # "value too long for type character varying(50)" 的形式报 500
@@ -75,27 +78,19 @@ def _normalize_tags(raw: list[str] | None) -> list[str]:
     return names
 
 
-def _tag_slug(name: str) -> str:
-    return "-".join(name.lower().split())[:_TAG_MAX_LEN] or "tag"
-
-
 def _resolve_tag(session: Session, name: str) -> Tag:
-    """按名称取标签，没有就建一个；slug 冲突时自动加后缀而不是抛 500。"""
+    """按名称取标签，没有就建一个。
+
+    slug 冲突交给 `unique_slug` 自动加后缀 —— 标签名重名太常见，
+    隐式创建不该因为地址撞车就让整篇保存失败（显式建标签才报 409）。
+    """
     existing = session.exec(
         select(Tag).where(func.lower(Tag.name) == name.lower())
     ).first()
     if existing is not None:
         return existing
 
-    base = _tag_slug(name)
-    slug = base
-    suffix = 1
-    while session.exec(select(Tag.id).where(Tag.slug == slug)).first() is not None:
-        suffix += 1
-        tail = f"-{suffix}"
-        slug = base[: _TAG_MAX_LEN - len(tail)] + tail
-
-    tag = Tag(name=name, slug=slug)
+    tag = Tag(name=name, slug=unique_slug(session, Tag, slug_from_name(name)))
     session.add(tag)
     session.flush()
     return tag
@@ -174,6 +169,18 @@ def _ensure_slug_free(
         q = q.where(Post.id != exclude_id)
     if session.exec(q).first() is not None:
         raise HTTPException(status_code=409, detail=f"slug「{slug}」已被占用")
+
+
+def _ensure_category_exists(session: Session, category_id: int | None) -> None:
+    """分类不存在就返回 404。
+
+    不校验的话，写入时 PostgreSQL 外键会抛 IntegrityError，前端只能看到
+    一个 500，看不出是"分类 id 填错了"。
+    """
+    if category_id is None:
+        return
+    if session.get(Category, category_id) is None:
+        raise HTTPException(status_code=404, detail=f"分类 id={category_id} 不存在")
 
 
 def _relations(
@@ -328,6 +335,7 @@ def create_post(session: Session, data: PostCreate) -> dict:
     payload = data.model_dump(exclude={"tags"})
     payload["slug"] = payload["slug"].strip()
     _ensure_slug_free(session, payload["slug"])
+    _ensure_category_exists(session, payload["category_id"])
 
     post = Post(**payload)
     _fill_metrics(post)
@@ -357,6 +365,8 @@ def update_post(session: Session, post_id: int, data: PostUpdate) -> dict:
     if "slug" in update_data:
         update_data["slug"] = update_data["slug"].strip()
         _ensure_slug_free(session, update_data["slug"], exclude_id=post_id)
+    if "category_id" in update_data:
+        _ensure_category_exists(session, update_data["category_id"])
 
     old_category_id = post.category_id
     old_status = post.status
@@ -402,8 +412,10 @@ def delete_post(session: Session, post_id: int) -> None:
     )
     category_id = post.category_id
 
-    # 先删关联再删主表：否则 post_tag 留下孤儿行（外键约束开启时直接删不掉）
+    # 先删关联再删主表：否则 post_tag / post_like 留下孤儿行
+    # （外键约束开启时更是直接删不掉）
     session.exec(sa_delete(PostTag).where(PostTag.post_id == post_id))
+    session.exec(sa_delete(PostLike).where(PostLike.post_id == post_id))
     session.delete(post)
     session.flush()
 
@@ -419,11 +431,35 @@ def count_posts(session: Session, status: str | None = None) -> int:
     return session.exec(q).one()
 
 
-def toggle_like(session: Session, post_id: int, unlike: bool = False) -> dict:
+def set_like(
+    session: Session, post_id: int, user_id: int | None, *, liked: bool
+) -> dict:
+    """把「当前用户对这篇文章的点赞状态」设成 liked，并返回最新票数。
+
+    幂等是关键：重复 like 不会把计数刷上去，重复 unlike 也不会把别人的票
+    算到自己头上。真正的票数只由 `post_like` 的行数决定，`post.likes`
+    每次重算 —— 历史脏数据（老版本计数器被刷过）会因此自愈。
+    """
+    if user_id is None:  # pragma: no cover - 登录用户必然有 id
+        raise HTTPException(status_code=401, detail="登录状态无效或已过期")
+
     post = session.get(Post, post_id)
     if post is None or post.status != "published":
+        # 草稿不给点赞，也不告诉匿名/普通用户"这里确实有篇草稿"
         raise HTTPException(status_code=404, detail="文章不存在")
-    post.likes = max(0, post.likes + (-1 if unlike else 1))
+
+    existing = session.get(PostLike, (post_id, user_id))
+    if liked and existing is None:
+        session.add(PostLike(post_id=post_id, user_id=user_id))
+        session.flush()
+    elif not liked and existing is not None:
+        session.delete(existing)
+        session.flush()
+
+    post.likes = session.exec(
+        select(func.count()).select_from(PostLike).where(PostLike.post_id == post_id)
+    ).one()
     session.add(post)
     session.commit()
-    return {"likes": post.likes}
+    session.refresh(post)
+    return {"likes": post.likes, "liked": liked}
