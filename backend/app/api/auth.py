@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, HTTPException, Request, status
 from sqlmodel import select
@@ -73,12 +73,13 @@ def login(req: LoginRequest, session: SessionDep, request: Request):
         session.refresh(user)
 
     token = create_access_token(user.username)
+    # expires 截到秒：前端用 new Date(expires) 解析，微秒位（如 .336128Z）
+    # 在部分浏览器里不符合 ECMAScript 的日期格式，可能得到 Invalid Date。
+    expires_at = (
+        datetime.now(UTC) + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
+    ).replace(microsecond=0)
     return LoginResponse(
-        data=LoginData(
-            user=UserInfo.from_user(user),
-            access_token=token,
-            expires_in=ACCESS_TOKEN_EXPIRE_HOURS * 3600,
-        )
+        data=LoginData.from_user(user, access_token=token, expires=expires_at)
     )
 
 
