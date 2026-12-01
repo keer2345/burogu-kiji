@@ -110,13 +110,31 @@ export const useUserStore = defineStore("pure-user", {
      * 与不调用时的行为一致，不会更差。
      */
     revokeCurrentTokens() {
-      const token = getToken();
-      if (!token?.accessToken && !token?.refreshToken) return;
-      logoutApi({
-        accessToken: token.accessToken,
-        refreshToken: token.refreshToken
-      }).catch(() => {
-        /* 静默失败：本地清理照常进行 */
+      // getToken() 内部是 JSON.parse(cookie)，cookie 若是非 JSON 的旧格式就会抛异常。
+      // 不包住的话异常会让 logOut() 在第一句就中断 —— 既不发请求，也不清本地、
+      // 也不跳登录页，表现为「点退出没反应」。这里降级为跳过吊销。
+      let token: DataInfo<number> | undefined;
+      try {
+        token = getToken();
+      } catch (err) {
+        console.warn("[logout] 读取本地令牌失败，跳过服务端吊销：", err);
+        return;
+      }
+      const { accessToken, refreshToken } = token ?? {};
+      if (!accessToken && !refreshToken) {
+        // 两种来源都没有令牌：通常是已过期被浏览器删掉，或刚点过「清空缓存」。
+        // 此时无令牌可吊销，属预期情况，但打一条日志便于排查「后端为什么没收到」。
+        console.warn(
+          "[logout] 本地无可用令牌（cookie 与 user-info 均为空），跳过 /api/auth/logout"
+        );
+        return;
+      }
+      logoutApi({ accessToken, refreshToken }).catch(err => {
+        // 仍然不阻塞登出，但不再完全静默：后端没起、代理不通、404 都从这里看得见。
+        console.warn(
+          "[logout] 通知后端吊销失败（本地清理照常进行）：",
+          err?.message ?? err
+        );
       });
     },
     /** 登出（先通知后端吊销令牌，再清理本地状态） */
