@@ -1,3 +1,4 @@
+from app.models.friend_link import FriendLink
 from app.models.post import Category, Post, PostLike, PostTag, Tag
 from app.models.site_config import SiteConfig
 from app.models.user import User
@@ -10,4 +11,5 @@ __all__ = [
     "PostTag",
     "PostLike",
     "SiteConfig",
+    "FriendLink",
 ]
