@@ -1,4 +1,6 @@
+import logging
 import os
+import urllib.parse
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -98,3 +100,24 @@ OSS_CONFIGURED = all(
         OSS_CUSTOM_DOMAIN,
     ]
 )
+
+# 域名形态检查：把 OSS_CUSTOM_DOMAIN 写成区域域名（"https://oss-cn-shenzhen.
+# aliyuncs.com"）是最容易踩的一脚 —— PutObject 照常成功，但拼出的图片 URL
+# 少一层 bucket，浏览器拿到 400，表现为「上传成功、页面全裂」。
+# 这里只在「域名与 endpoint 完全相同」时告警：自有 CDN 域名合法，不能一概而论。
+if OSS_CONFIGURED:
+    _domain_host = urllib.parse.urlsplit(OSS_CUSTOM_DOMAIN).netloc.lower()
+    _endpoint_host = urllib.parse.urlsplit(OSS_ENDPOINT).netloc.lower()
+    if _domain_host == _endpoint_host:
+        logging.getLogger(__name__).warning(
+            "OSS_CUSTOM_DOMAIN 是区域域名，缺 bucket 前缀：%s。"
+            "图片 URL 会 400，请改成 https://%s.%s",
+            OSS_CUSTOM_DOMAIN,
+            OSS_BUCKET_NAME,
+            _endpoint_host,
+        )
+
+
+def oss_public_url(key: str) -> str:
+    """对象键 → 对外 URL。统一从这里拼，避免各处手写 f-string 漏掉斜杠。"""
+    return f"{OSS_CUSTOM_DOMAIN}/{key.lstrip('/')}"

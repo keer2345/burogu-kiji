@@ -32,9 +32,9 @@ from app.config import (
     OSS_ACCESS_KEY_SECRET,
     OSS_BUCKET_NAME,
     OSS_CONFIGURED,
-    OSS_CUSTOM_DOMAIN,
     OSS_ENDPOINT,
     OSS_PREFIX,
+    oss_public_url,
 )
 
 logger = logging.getLogger(__name__)
@@ -200,10 +200,19 @@ async def upload_image(file: UploadFile, *, declared_type: str | None) -> dict:
             # 鉴权失败、bucket 不存在、网络超时都会走到这里。
             # 只记日志，不把 OSS 的原始错误（可能含 bucket 名与 RequestId）
             # 直接返回给前端。
+            #
+            # 日志里单独拆出 Code：阿里云的 403 全部叫 AccessDenied，真正的原因
+            # （无权限 / 私有读 / 账号不匹配）只在 Message 里，混在一整段 dict
+            # 里很难 grep。排障入口是 `uv run python -m scripts.oss_check`。
+            details = getattr(exc, "details", None) or {}
             logger.warning(
-                "上传 OSS 失败：key=%s 原始文件名=%r 错误=%s", key, file.filename, exc
+                "上传 OSS 失败：key=%s 原始文件名=%r code=%s 错误=%s",
+                key,
+                file.filename,
+                details.get("Code") or type(exc).__name__,
+                exc,
             )
             raise _storage_failed() from exc
         raise
 
-    return {"url": f"{OSS_CUSTOM_DOMAIN}/{key}", "orientation": orientation}
+    return {"url": oss_public_url(key), "orientation": orientation}
