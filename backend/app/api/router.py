@@ -8,6 +8,7 @@ from app.api.friend_links import router as friend_links_router
 from app.api.posts import router as posts_router
 from app.api.site_config import router as site_config_router
 from app.api.tags import router as tags_router
+from app.api.upload import router as upload_router
 
 api_router = APIRouter()
 
@@ -17,3 +18,4 @@ api_router.include_router(categories_router)
 api_router.include_router(tags_router)
 api_router.include_router(site_config_router)
 api_router.include_router(friend_links_router)
+api_router.include_router(upload_router)

@@ -61,10 +61,40 @@ CAPTCHA_LENGTH = int(os.getenv("CAPTCHA_LENGTH", "4"))
 GITHUB_CLIENT_ID = os.environ.get("GITHUB_CLIENT_ID", "")
 GITHUB_CLIENT_SECRET = os.environ.get("GITHUB_CLIENT_SECRET", "")
 
-# 阿里云 OSS 配置
-OSS_ACCESS_KEY_ID = os.environ["OSS_ACCESS_KEY_ID"]
-OSS_ACCESS_KEY_SECRET = os.environ["OSS_ACCESS_KEY_SECRET"]
-OSS_BUCKET_NAME = os.environ["OSS_BUCKET_NAME"]
-OSS_ENDPOINT = os.environ["OSS_ENDPOINT"]
-OSS_CUSTOM_DOMAIN = os.environ["OSS_CUSTOM_DOMAIN"]
-OSS_PREFIX = os.environ["OSS_PREFIX"]
+# 阿里云 OSS（图片上传）
+#
+# 这里用 os.getenv 而不是 os.environ[...]：缺键时 os.environ 直接 KeyError，
+# 会让**整个应用起不来**，而 CI / 只跑接口回归的环境根本不需要 OSS。
+# 缺配置时只有上传接口返回 503，其它功能照常。
+OSS_ACCESS_KEY_ID = os.getenv("OSS_ACCESS_KEY_ID", "").strip()
+OSS_ACCESS_KEY_SECRET = os.getenv("OSS_ACCESS_KEY_SECRET", "").strip()
+OSS_BUCKET_NAME = os.getenv("OSS_BUCKET_NAME", "").strip()
+
+# endpoint 必须带协议：oss2.Bucket 要 "https://oss-cn-beijing.aliyuncs.com"，
+# 而 .env 里通常只写域名部分，这里统一补齐，两种写法都能用。
+_raw_oss_endpoint = os.getenv("OSS_ENDPOINT", "").strip().rstrip("/")
+OSS_ENDPOINT = (
+    _raw_oss_endpoint
+    if not _raw_oss_endpoint or "://" in _raw_oss_endpoint
+    else f"https://{_raw_oss_endpoint}"
+)
+
+# 对外访问域名（CDN 或 bucket 域名），拼 URL 时要去掉尾部斜杠
+OSS_CUSTOM_DOMAIN = os.getenv("OSS_CUSTOM_DOMAIN", "").strip().rstrip("/")
+
+# 对象键前缀，规范成 "a/b/" 形态（两侧斜杠由这里统一处理，配置里写
+# "uploads"、"/uploads"、"uploads/" 效果相同）；空表示直接放 bucket 根目录
+_raw_oss_prefix = os.getenv("OSS_PREFIX", "").strip().strip("/")
+OSS_PREFIX = f"{_raw_oss_prefix}/" if _raw_oss_prefix else ""
+
+# 上传接口是否可用：关键项齐全才启用，缺项时接口返回 503 而不是在
+# 上传到一半时抛一个看不出原因的 500
+OSS_CONFIGURED = all(
+    [
+        OSS_ACCESS_KEY_ID,
+        OSS_ACCESS_KEY_SECRET,
+        OSS_BUCKET_NAME,
+        OSS_ENDPOINT,
+        OSS_CUSTOM_DOMAIN,
+    ]
+)

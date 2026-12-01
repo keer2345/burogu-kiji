@@ -1,4 +1,4 @@
-"""分类 / 标签 / 文章 / 站点配置 / 友链 / 点赞 全链路回归检查。
+"""分类 / 标签 / 文章 / 站点配置 / 友链 / 上传守卫 / 点赞 全链路回归检查。
 
 需要先起服务（脚本会往库里写测试数据，跑完自动清理）：
 
@@ -700,6 +700,33 @@ def check_friend_links(c: httpx.Client, h: dict, chk: Checker) -> None:
     c.delete(f"/api/friend-links/{approved_id}", headers=h)
 
 
+def check_upload_guard(c: httpx.Client, h: dict, chk: Checker) -> None:
+    """上传接口的「守卫」层：路由在不在、鉴权生效没有、非法输入是否被拒。
+
+    成功路径必须真的写对象存储，所以放在 `scripts/upload_check.py` 里离线验证
+    （替换 `_get_bucket`）。这里只跑不会触达 OSS 的分支 —— 它们足以守住最容易
+    漏掉的一件事：**路由忘了注册**。历史上就出现过接口文件写完、`router.py`
+    却没 include，前端一直拿 404，而从代码上看一切正常。
+    """
+    print("== 上传（守卫）==")
+    r = c.post("/api/upload/image", files={"file": ("a.png", b"x", "image/png")})
+    chk("匿名上传 401（路由已注册且需登录）", r.status_code == 401, r.text[:120])
+
+    r = c.post(
+        "/api/upload/image",
+        files={"file": ("a.txt", b"hello", "text/plain")},
+        headers=h,
+    )
+    chk("非图片类型 400", r.status_code == 400, r.text[:120])
+
+    r = c.post(
+        "/api/upload/image",
+        files={"file": ("a.png", b"not-an-image", "image/png")},
+        headers=h,
+    )
+    chk("内容是伪装的非图片 400", r.status_code == 400, r.text[:120])
+
+
 def check_login_untouched(c: httpx.Client, chk: Checker) -> None:
     """登录接口只要求「行为没变」，不绑定具体状态码。
 
@@ -757,6 +784,7 @@ def main(argv: list[str] | None = None) -> int:
             post = check_posts(c, h, cat, chk)
             check_site_config(c, h, chk)
             check_friend_links(c, h, chk)
+            check_upload_guard(c, h, chk)
             check_likes(c, h, ha, post, chk)
             check_relations(c, h, cat, tag, post, chk)
             check_login_untouched(c, chk)
