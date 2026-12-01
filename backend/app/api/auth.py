@@ -1,24 +1,78 @@
-from fastapi import APIRouter, HTTPException
+from datetime import datetime
+
+from fastapi import APIRouter, HTTPException, status
 from sqlmodel import select
 
-from app.deps import SessionDep
+from app.config import ACCESS_TOKEN_EXPIRE_HOURS
+from app.deps import CurrentUser, SessionDep
 from app.models import User
-from app.schemas import LoginRequest
+from app.schemas import LoginData, LoginRequest, LoginResponse, MeResponse, UserInfo
+from app.security import (
+    DUMMY_HASH,
+    create_access_token,
+    verify_and_upgrade,
+    verify_password,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["认证"])
 
+# "用户不存在" 与 "密码错误" 必须返回完全一致的响应体与状态码，
+# 否则调用方可以用它来枚举哪些用户名真实存在。
+_INVALID_CREDENTIALS = "用户名或密码错误"
 
-@router.post("/login")
+
+def _invalid_credentials() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=_INVALID_CREDENTIALS,
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+@router.post(
+    "/login",
+    response_model=LoginResponse,
+    summary="账号密码登录",
+    description="校验用户名密码，返回 JWT 与用户信息。",
+    responses={401: {"description": "用户名或密码错误"}},
+)
 def login(req: LoginRequest, session: SessionDep):
     user = session.exec(select(User).where(User.username == req.username)).first()
-    if not user:
-        raise HTTPException(status_code=401, detail="用户名或密码错误")
 
-    return {
-        "code": 0,
-        "message": "success",
-        "data": {
-            "username": user.username,
-            "nickname": user.nickname or user.username,
-        },
-    }
+    if user is None:
+        # 用户不存在时也跑一次哈希校验，让两条分支耗时接近，
+        # 避免通过响应时间差推断用户名是否存在（时序侧信道）。
+        verify_password(req.password, DUMMY_HASH)
+        raise _invalid_credentials()
+
+    matched, upgraded_hash = verify_and_upgrade(req.password, user.hashed_password)
+    if not matched:
+        raise _invalid_credentials()
+
+    # 老 bcrypt 哈希在登录成功时自动升级为 Argon2（对用户无感）
+    if upgraded_hash:
+        user.hashed_password = upgraded_hash
+        user.updated_at = datetime.now()
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+
+    token = create_access_token(user.username)
+    return LoginResponse(
+        data=LoginData(
+            user=UserInfo.model_validate(user),
+            access_token=token,
+            expires_in=ACCESS_TOKEN_EXPIRE_HOURS * 3600,
+        )
+    )
+
+
+@router.get(
+    "/me",
+    response_model=MeResponse,
+    summary="获取当前登录用户",
+    description="凭 Authorization: Bearer <token> 获取自己的信息，可用于校验登录态。",
+    responses={401: {"description": "缺少令牌、令牌无效或已过期"}},
+)
+def read_me(current_user: CurrentUser):
+    return MeResponse(data=UserInfo.model_validate(current_user))

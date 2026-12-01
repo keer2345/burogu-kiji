@@ -1,11 +1,15 @@
-"""公共依赖 — 统一从这里导入 SessionDep / get_session / get_current_user"""
+"""公共依赖 —— 统一从这里导入 SessionDep / CurrentUser / get_current_user"""
 
 from typing import Annotated
 
-from fastapi import Depends
-from sqlmodel import Session
+import jwt
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlmodel import Session, select
 
 from app.database import get_session
+from app.models import User
+from app.security import decode_access_token
 
 # 数据库会话依赖。
 # 用 Annotated 而不是 `session: Session = Depends(get_session)`：
@@ -16,4 +20,57 @@ from app.database import get_session
 # 不会误报 "Variable not allowed in type expression"，也满足 ruff UP040。
 type SessionDep = Annotated[Session, Depends(get_session)]
 
-__all__ = ["SessionDep", "get_session"]
+# 从请求头 `Authorization: Bearer <token>` 取令牌。
+# auto_error=False 是为了自己抛 401 并带上 WWW-Authenticate 头：
+# HTTPBearer 默认在缺少/格式错误时返回 403，而语义上这属于认证失败（401）。
+bearer_scheme = HTTPBearer(
+    auto_error=False,
+    scheme_name="BearerAuth",
+    bearerFormat="JWT",
+    description="登录接口返回的 access_token",
+)
+type BearerDep = Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)]
+
+
+def _unauthorized(detail: str = "登录状态无效或已过期") -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=detail,
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def get_current_user(credentials: BearerDep, session: SessionDep) -> User:
+    """从 Bearer 令牌解析出当前用户。
+
+    任何一步失败（无令牌 / 签名错 / 已过期 / 用户被删）统一返回 401，
+    不区分具体原因，避免向调用方泄漏"令牌有效但用户不存在"这类信息。
+    """
+    if credentials is None:
+        raise _unauthorized("缺少访问令牌")
+
+    try:
+        payload = decode_access_token(credentials.credentials)
+    except jwt.PyJWTError:
+        raise _unauthorized() from None
+
+    username = payload.get("sub")
+    if not isinstance(username, str) or not username:
+        raise _unauthorized()
+
+    user = session.exec(select(User).where(User.username == username)).first()
+    if user is None:
+        raise _unauthorized()
+    return user
+
+
+type CurrentUser = Annotated[User, Depends(get_current_user)]
+
+__all__ = [
+    "BearerDep",
+    "CurrentUser",
+    "SessionDep",
+    "bearer_scheme",
+    "get_current_user",
+    "get_session",
+]
