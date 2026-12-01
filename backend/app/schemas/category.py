@@ -1,8 +1,7 @@
-"""分类 / 标签的出入参。
+"""分类（Category）的出入参。
 
-字段与前端 `admin/src/api/category.ts`、`admin/src/api/tag.ts` 里的
-`CategoryItem` / `TagItem` 对齐 —— 前端页面早就写好了，之前只是后端没接口，
-所以这里不再改动形状，只是把后端补上。
+字段与前端 `admin/src/api/category.ts` 里的 `CategoryItem` 对齐 —— 前端页面
+早就写好了，之前只是后端没接口，所以形状不动，只把后端补上。
 
 名称与 slug 的长度上限都取自模型（50），字符集与大小写去重放在
 service 里做：那是业务规则（同一个名字不许出现 "Vue" 和 "vue"），
@@ -39,20 +38,3 @@ class CategoryOut(BaseModel):
     post_count: int
     created_at: datetime
     updated_at: datetime
-
-
-class TagCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=50)
-    slug: str | None = Field(default=None, max_length=50)
-
-
-class TagUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=50)
-    slug: str | None = Field(default=None, min_length=1, max_length=50)
-
-
-class TagOut(BaseModel):
-    id: int
-    name: str
-    slug: str
-    post_count: int
