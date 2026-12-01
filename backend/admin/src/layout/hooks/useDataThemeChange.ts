@@ -6,6 +6,7 @@ import { routerArrays } from "@/layout/types";
 import { router, resetRouter } from "@/router";
 import type { themeColorsType } from "../types";
 import { useAppStoreHook } from "@/store/modules/app";
+import { useUserStoreHook } from "@/store/modules/user";
 import { useEpThemeStoreHook } from "@/store/modules/epTheme";
 import { useMultiTagsStoreHook } from "@/store/modules/multiTags";
 import { darken, lighten, useGlobal, storageLocal } from "@pureadmin/utils";
@@ -110,6 +111,10 @@ export function useDataThemeChange() {
 
   /** 清空缓存并返回登录页 */
   function onReset() {
+    // 必须在 removeToken() / storageLocal().clear() 之前：吊销要读令牌，
+    // 清空之后就什么都拿不到了。本地缓存清空但服务端令牌仍有效到 exp，
+    // 是「已泄漏令牌还能继续用」的典型来源，所以这一步不能省。
+    useUserStoreHook().revokeCurrentTokens();
     removeToken();
     storageLocal().clear();
     const { Grey, Weak, MultiTagsCache, EpThemeColor, Layout } = getConfig();
