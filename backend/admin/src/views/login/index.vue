@@ -17,10 +17,10 @@ import LoginRegist from "./components/LoginRegist.vue";
 import LoginUpdate from "./components/LoginUpdate.vue";
 import LoginQrCode from "./components/LoginQrCode.vue";
 import { useUserStoreHook } from "@/store/modules/user";
+import { getCaptcha } from "@/api/user";
 import { initRouter, getTopMenu } from "@/router/utils";
 import { bg, avatar, illustration } from "./utils/static";
-import { ReImageVerify } from "@/components/ReImageVerify";
-import { ref, toRaw, reactive, watch, computed } from "vue";
+import { ref, toRaw, reactive, watch, computed, onMounted } from "vue";
 import { useRenderIcon } from "@/components/ReIcon/src/hooks";
 import { useTranslationLang } from "@/layout/hooks/useTranslationLang";
 import { useDataThemeChange } from "@/layout/hooks/useDataThemeChange";
@@ -38,7 +38,9 @@ defineOptions({
   name: "Login"
 });
 
-const imgCode = ref("");
+const captchaId = ref("");
+const captchaImage = ref("");
+const captchaLoading = ref(false);
 const loginDay = ref(7);
 const router = useRouter();
 const loading = ref(false);
@@ -63,6 +65,31 @@ const ruleForm = reactive({
   verifyCode: ""
 });
 
+/**
+ * 拉取一张新的图形验证码
+ *
+ * 验证码存在服务端 Redis 里、且用 GETDEL 一次性消费 —— 也就是说
+ * 每次登录失败（哪怕只是密码打错）之后这张图就作废了，必须重取。
+ */
+const refreshCaptcha = async () => {
+  if (captchaLoading.value) return;
+  captchaLoading.value = true;
+  try {
+    const { code, data } = await getCaptcha();
+    if (code === 0) {
+      captchaId.value = data.captchaId;
+      captchaImage.value = data.image;
+      ruleForm.verifyCode = "";
+    }
+  } catch {
+    message(transformI18n($t("login.pureCaptchaFail")), { type: "error" });
+  } finally {
+    captchaLoading.value = false;
+  }
+};
+
+onMounted(refreshCaptcha);
+
 const onLogin = async (formEl: FormInstance | undefined) => {
   if (!formEl) return;
   await formEl.validate(valid => {
@@ -71,7 +98,15 @@ const onLogin = async (formEl: FormInstance | undefined) => {
       useUserStoreHook()
         .loginByUsername({
           username: ruleForm.username,
-          password: ruleForm.password
+          password: ruleForm.password,
+          captchaId: captchaId.value,
+          captchaCode: ruleForm.verifyCode,
+          // 「N 天内免登录」：由服务端决定刷新令牌的存活天数，
+          // 前端这里只负责把复选框状态与天数带上去。
+          // loginDay 来自 <select>，值是字符串，这里显式转成数字，
+          // 避免依赖后端的宽松类型转换。
+          rememberMe: checked.value,
+          rememberDays: Number(loginDay.value)
         })
         .then(async () => {
           // 获取后端路由
@@ -81,8 +116,16 @@ const onLogin = async (formEl: FormInstance | undefined) => {
             message(t("login.pureLoginSuccess"), { type: "success" });
           });
         })
-        .catch(_err => {
-          message(t("login.pureLoginFail"), { type: "error" });
+        .catch(err => {
+          // 后端会给出具体原因（验证码错误、用户名或密码错误、请求过于频繁），
+          // 比统一的「登录失败」有用得多；拿不到时再退回通用文案
+          const detail = err?.response?.data?.detail;
+          message(
+            typeof detail === "string" ? detail : t("login.pureLoginFail"),
+            { type: "error" }
+          );
+          // 验证码已随本次请求作废，无论失败原因是什么都要换一张
+          refreshCaptcha();
         })
         .finally(() => {
           disabled.value = false;
@@ -107,9 +150,6 @@ useEventListener(document, "keydown", ({ code }) => {
     immediateDebounce(ruleFormRef.value);
 });
 
-watch(imgCode, value => {
-  useUserStoreHook().SET_VERIFYCODE(value);
-});
 watch(checked, bool => {
   useUserStoreHook().SET_ISREMEMBERED(bool);
 });
@@ -226,7 +266,21 @@ watch(loginDay, value => {
                   :prefix-icon="useRenderIcon(Keyhole)"
                 >
                   <template v-slot:append>
-                    <ReImageVerify v-model:code="imgCode" />
+                    <img
+                      v-if="captchaImage"
+                      :src="captchaImage"
+                      alt="验证码"
+                      title="看不清？点击换一张"
+                      class="captcha"
+                      @click="refreshCaptcha"
+                    />
+                    <span
+                      v-else
+                      class="captcha captcha-loading"
+                      @click="refreshCaptcha"
+                    >
+                      {{ captchaLoading ? "加载中" : "点击重试" }}
+                    </span>
                   </template>
                 </el-input>
               </el-form-item>
@@ -355,6 +409,25 @@ watch(loginDay, value => {
 <style lang="scss" scoped>
 :deep(.el-input-group__append, .el-input-group__prepend) {
   padding: 0;
+}
+
+/* 服务端下发的验证码图片：尺寸与 el-input(large) 高度对齐 */
+.captcha {
+  display: block;
+  width: 120px;
+  height: 40px;
+  cursor: pointer;
+  border-radius: 0 4px 4px 0;
+  object-fit: cover;
+}
+
+.captcha-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color-light);
 }
 
 .translation {

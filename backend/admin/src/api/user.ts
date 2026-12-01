@@ -33,8 +33,36 @@ export type UserInfoResult = {
 /** 刷新令牌的返回值与登录一致（store 里的 handRefreshToken 会直接 setToken） */
 export type RefreshTokenResult = UserResult;
 
+/** 图形验证码（服务端生成，答案只存在 Redis 里） */
+export type CaptchaResult = {
+  code: number;
+  message: string;
+  data: {
+    captchaId: string;
+    /** data:image/png;base64,... 可直接作为 img 的 src */
+    image: string;
+    /** 剩余有效期（秒） */
+    expiresIn: number;
+  };
+};
+
+/** 登录入参：验证码与「记住我」都由服务端校验/下发 */
+export type LoginParams = {
+  username: string;
+  password: string;
+  captchaId?: string;
+  captchaCode?: string;
+  rememberMe?: boolean;
+  rememberDays?: number;
+};
+
+/** 获取图形验证码 */
+export const getCaptcha = () => {
+  return http.request<CaptchaResult>("get", "/api/auth/captcha");
+};
+
 /** 登录 */
-export const getLogin = (data?: object) => {
+export const getLogin = (data?: LoginParams) => {
   return http.request<UserResult>("post", "/api/auth/login", { data });
 };
 
@@ -50,9 +78,13 @@ export const updateMine = (data: {
   bio?: string;
   avatar?: string;
 }) => {
-  return http.request<{ code: number; message: string }>("put", "/api/auth/me", {
-    data
-  });
+  return http.request<{ code: number; message: string }>(
+    "put",
+    "/api/auth/me",
+    {
+      data
+    }
+  );
 };
 
 /** 刷新token（后端暂未实现，占位） */
@@ -72,11 +104,11 @@ export const logoutApi = (data?: {
   accessToken?: string;
   refreshToken?: string;
 }) => {
-  return http.request<{ code: number; message: string; data?: { revoked: number } }>(
-    "post",
-    "/api/auth/logout",
-    { data }
-  );
+  return http.request<{
+    code: number;
+    message: string;
+    data?: { revoked: number };
+  }>("post", "/api/auth/logout", { data });
 };
 
 /** 个人安全日志（后端暂未实现，占位） */

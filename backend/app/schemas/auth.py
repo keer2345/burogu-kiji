@@ -28,6 +28,36 @@ class Token(BaseModel):
 class LoginRequest(BaseModel):
     username: str
     password: str
+    # 图形验证码。captchaId 由 GET /api/auth/captcha 下发，captchaCode 是
+    # 用户从图片里读到的字符（服务端比对时大小写不敏感）。
+    # 二者都给了默认空串而不是必填：CAPTCHA_ENABLED=false 时（本地调试、
+    # 自动化测试）可以不传，否则老脚本会直接 422。
+    captchaId: str = ""
+    captchaCode: str = ""
+    # 「N 天免登录」：勾选后刷新令牌按 rememberDays 天签发；
+    # 不勾则只签发与访问令牌同等量级的短期刷新令牌，浏览器一关就要重新登录。
+    rememberMe: bool = False
+    # 上限 30 天，避免前端传个 3650 把令牌变成永久凭证。
+    rememberDays: int = Field(default=7, ge=1, le=30)
+
+
+class CaptchaData(BaseModel):
+    """图形验证码。
+
+    图片直接给 data URI（`data:image/png;base64,...`），前端塞进 `<img src>`
+    即可，不必再单独开一个需要鉴权的图片端点。
+    """
+
+    captchaId: str
+    image: str
+    # 剩余有效期（秒）。前端可以据此显示倒计时或自动刷新，主要是给调试用。
+    expiresIn: int
+
+
+class CaptchaResponse(BaseModel):
+    code: int = 0
+    message: str = "success"
+    data: CaptchaData
 
 
 class RefreshRequest(BaseModel):

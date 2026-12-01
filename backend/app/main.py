@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.admin_static import AdminStaticFiles
 from app.api import api_router
+from app.cache import close_redis, redis_status
 from app.config import CORS_ORIGINS
 from app.database import init_db
 from app.rate_limit import AuthRateLimitMiddleware
@@ -36,7 +37,11 @@ async def lifespan(app: FastAPI):
         revocation_store.path,
         revocation_store.count(),
     )
+    # 图形验证码依赖 Redis。探测一次并打出来：没起来时启动日志就能看到，
+    # 不用等用户点登录才 503。
+    print(f"--- Redis：{redis_status()} ---")
     yield
+    close_redis()
     print("---Burogu Kiji End ... ---")
 
 

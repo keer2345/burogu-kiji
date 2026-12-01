@@ -44,6 +44,19 @@ RATE_LIMIT_ENABLED = _env_flag("RATE_LIMIT_ENABLED", True)
 # 只有确实部署在 Nginx 等代理后面时才开启：否则客户端可以伪造该头绕过限流。
 RATE_LIMIT_TRUST_PROXY = _env_flag("RATE_LIMIT_TRUST_PROXY", False)
 
+# Redis：图形验证码等临时数据的存储。
+# 密码等凭据不要写进代码，放 .env（该文件已被 .gitignore 忽略），
+# 例如 REDIS_URL=redis://:密码@127.0.0.1:6379/0
+REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+
+# 图形验证码。关掉后登录不再校验验证码（仅本地调试或自动化测试使用）。
+CAPTCHA_ENABLED = _env_flag("CAPTCHA_ENABLED", True)
+# 有效期：超过这个时间未使用即失效（Redis TTL 自动清理）。
+# 太短用户来不及输入，太长等于给撞库留时间窗；120 秒是常见取值。
+CAPTCHA_TTL_SECONDS = int(os.getenv("CAPTCHA_TTL_SECONDS", "120"))
+# 字符个数。4 位 32 字符表 ≈ 100 万种组合，配合 120 秒过期与登录限流足够。
+CAPTCHA_LENGTH = int(os.getenv("CAPTCHA_LENGTH", "4"))
+
 # GitHub OAuth
 GITHUB_CLIENT_ID = os.environ.get("GITHUB_CLIENT_ID", "")
 GITHUB_CLIENT_SECRET = os.environ.get("GITHUB_CLIENT_SECRET", "")

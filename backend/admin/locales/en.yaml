@@ -239,6 +239,7 @@ login:
   pureVerifyCodeReg: Please enter verify code
   pureVerifyCodeCorrectReg: Please enter correct verify code
   pureVerifyCodeSixReg: Please enter a 6-digit verify code
+  pureCaptchaFail: Failed to load verify code, please retry later
   purePhoneReg: Please enter the phone
   purePhoneCorrectReg: Please enter the correct phone number format
   purePassWordRuleReg: The password format should be any combination of 8-18 digits

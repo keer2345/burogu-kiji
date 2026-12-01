@@ -239,6 +239,7 @@ login:
   pureVerifyCodeReg: 请输入验证码
   pureVerifyCodeCorrectReg: 请输入正确的验证码
   pureVerifyCodeSixReg: 请输入6位数字验证码
+  pureCaptchaFail: 验证码加载失败，请检查网络或稍后重试
   purePhoneReg: 请输入手机号码
   purePhoneCorrectReg: 请输入正确的手机号码格式
   purePassWordRuleReg: 密码格式应为8-18位数字、字母、符号的任意两种组合

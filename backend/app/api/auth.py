@@ -5,13 +5,22 @@ from typing import Any
 
 import jwt
 from fastapi import APIRouter, HTTPException, Request, status
+from redis.exceptions import RedisError
 from sqlmodel import select
 
-from app.config import ACCESS_TOKEN_EXPIRE_HOURS
+from app.captcha import consume_captcha, create_captcha
+from app.config import (
+    ACCESS_TOKEN_EXPIRE_HOURS,
+    CAPTCHA_ENABLED,
+    CAPTCHA_TTL_SECONDS,
+    REFRESH_TOKEN_EXPIRE_DAYS,
+)
 from app.deps import BearerDep, CurrentUser, SessionDep
 from app.models import User
 from app.rate_limit import rate_limit
 from app.schemas import (
+    CaptchaData,
+    CaptchaResponse,
     LoginData,
     LoginRequest,
     LoginResponse,
@@ -61,7 +70,63 @@ def _session_expired() -> HTTPException:
     )
 
 
-def _issue_session(user: User) -> LoginData:
+# 验证码：默认 2 分钟内有效、一次一用（详见 app/captcha.py）。
+# 关闭 CAPTCHA_ENABLED 只影响登录时的校验，不影响验证码接口本身。
+_CAPTCHA_MISSING = "请输入验证码"
+_CAPTCHA_WRONG = "验证码错误或已过期，请点击图片刷新"
+_CAPTCHA_UNAVAILABLE = "验证码服务暂不可用，请稍后再试"
+
+
+def _refresh_lifetime(remember_me: bool, remember_days: int) -> timedelta:
+    """按「是否记住我」决定刷新令牌的存活时间。
+
+    这是「7 天免登录」在服务端的落点：勾了就把刷新令牌签到 rememberDays 天，
+    关掉浏览器后靠它静默换新令牌；没勾则只给与访问令牌同量级的短效刷新令牌，
+    即便 localStorage 被盗，窗口也小得多。
+    """
+    if not remember_me:
+        return timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
+    # schema 里已经约束 1..30，这里再兜一次：直接构造对象调用也不该越界
+    return timedelta(days=max(1, min(remember_days, 30)))
+
+
+def _remaining_lifetime(payload: dict[str, Any]) -> timedelta:
+    """刷新时沿用原刷新令牌的到期时刻，而不是重新发一个满期的。
+
+    否则每刷新一次就把有效期往后推，一个 7 天的「免登录」可以被一直续成
+    无限期 —— 用户以为 7 天后要重新登录，实际永远不会。
+    """
+    exp = payload.get("exp")
+    if not isinstance(exp, int | float):
+        return timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+    return datetime.fromtimestamp(exp, UTC) - datetime.now(UTC)
+
+
+def _require_captcha(req: LoginRequest) -> None:
+    """校验并作废本次登录携带的验证码。
+
+    放在密码校验**之前**：验证码不对就没必要去查库、算哈希，
+    也不会因为"用户名不存在"和"密码错误"的响应差异泄漏账号是否存在。
+    """
+    if not req.captchaId or not req.captchaCode:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _CAPTCHA_MISSING)
+    try:
+        passed = consume_captcha(req.captchaId, req.captchaCode)
+    except RedisError as exc:
+        # Redis 挂了就明确报 503，而不是当成"验证码错误"让用户反复重试
+        logger.error("验证码服务不可用：%s - %s", type(exc).__name__, exc)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, _CAPTCHA_UNAVAILABLE
+        ) from None
+    if not passed:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _CAPTCHA_WRONG)
+
+
+def _issue_session(
+    user: User,
+    *,
+    refresh_delta: timedelta | None = None,
+) -> LoginData:
     """签发一对令牌并组装响应体（登录与刷新共用同一套字段）。"""
     # expires 截到秒：前端用 new Date(expires) 解析，微秒位（如 .336128Z）
     # 在部分浏览器里不符合 ECMAScript 的日期格式，可能得到 Invalid Date。
@@ -71,8 +136,36 @@ def _issue_session(user: User) -> LoginData:
     return LoginData.from_user(
         user,
         access_token=create_access_token(user.username),
-        refresh_token=create_refresh_token(user.username),
+        refresh_token=create_refresh_token(user.username, refresh_delta),
         expires=expires_at,
+    )
+
+
+@router.get(
+    "/captcha",
+    response_model=CaptchaResponse,
+    summary="获取图形验证码",
+    description=(
+        "返回 captchaId 与一张 PNG 图片（data URI）。验证码存在 Redis，"
+        f"默认 {CAPTCHA_TTL_SECONDS} 秒过期，且**只能使用一次** —— "
+        "登录失败后需要重新获取。"
+    ),
+    responses={503: {"description": "验证码服务（Redis）不可用"}},
+)
+def get_captcha():
+    try:
+        captcha_id, image = create_captcha()
+    except RedisError as exc:
+        logger.error("生成验证码失败：%s - %s", type(exc).__name__, exc)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, _CAPTCHA_UNAVAILABLE
+        ) from None
+    return CaptchaResponse(
+        data=CaptchaData(
+            captchaId=captcha_id,
+            image=image,
+            expiresIn=CAPTCHA_TTL_SECONDS,
+        )
     )
 
 
@@ -109,10 +202,16 @@ def _revocation_entry(
     "/login",
     response_model=LoginResponse,
     summary="账号密码登录",
-    description="校验用户名密码，返回 JWT 与用户信息。",
+    description=(
+        "校验图形验证码与用户名密码，返回 JWT 与用户信息。"
+        "rememberMe=true 时刷新令牌按 rememberDays 天签发（对应前端的"
+        "「N 天内免登录」），否则只签发短效刷新令牌。"
+    ),
     responses={
+        400: {"description": "验证码错误、已过期或已被使用"},
         401: {"description": "用户名或密码错误"},
         429: {"description": "请求过于频繁，按 Retry-After 等待后重试"},
+        503: {"description": "验证码服务（Redis）不可用"},
     },
 )
 # 两个维度同时限制：
@@ -127,6 +226,9 @@ def _revocation_entry(
     account_key=lambda kwargs: kwargs["req"].username,
 )
 def login(req: LoginRequest, session: SessionDep, request: Request):
+    if CAPTCHA_ENABLED:
+        _require_captcha(req)
+
     user = session.exec(select(User).where(User.username == req.username)).first()
 
     if user is None:
@@ -147,7 +249,12 @@ def login(req: LoginRequest, session: SessionDep, request: Request):
         session.commit()
         session.refresh(user)
 
-    return LoginResponse(data=_issue_session(user))
+    return LoginResponse(
+        data=_issue_session(
+            user,
+            refresh_delta=_refresh_lifetime(req.rememberMe, req.rememberDays),
+        )
+    )
 
 
 @router.post(
@@ -193,7 +300,7 @@ def refresh_token(req: RefreshRequest, session: SessionDep):
         logger.warning("刷新令牌有效，但用户已不存在：%r", username)
         raise _session_expired()
 
-    data = _issue_session(user)
+    data = _issue_session(user, refresh_delta=_remaining_lifetime(payload))
     # 轮换：旧刷新令牌立刻作废。放在签发**之后**，这样万一签发失败，
     # 用户手上的旧令牌还是可用的，不至于被直接踢下线。
     revoke_tokens([(jti, payload.get("exp"), username, "rotate")])

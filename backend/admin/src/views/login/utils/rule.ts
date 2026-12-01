@@ -2,10 +2,12 @@ import { reactive } from "vue";
 import { isPhone } from "@pureadmin/utils";
 import type { FormRules } from "element-plus";
 import { $t, transformI18n } from "@/plugins/i18n";
-import { useUserStoreHook } from "@/store/modules/user";
 
 /** 6位数字验证码正则 */
 export const REGEXP_SIX = /^\d{6}$/;
+
+/** 图形验证码：4 位字母数字（服务端校验答案，前端只拦明显不合法的输入） */
+export const REGEXP_CAPTCHA = /^[A-Za-z0-9]{4}$/;
 
 /** 密码正则（密码格式应为8-18位数字、字母、符号的任意两种组合） */
 export const REGEXP_PWD =
@@ -32,7 +34,9 @@ const loginRules = reactive<FormRules>({
       validator: (rule, value, callback) => {
         if (value === "") {
           callback(new Error(transformI18n($t("login.pureVerifyCodeReg"))));
-        } else if (useUserStoreHook().verifyCode !== value) {
+        } else if (!REGEXP_CAPTCHA.test(value)) {
+          // 只校验格式；正确答案在服务端（Redis）里比对，
+          // 前端拿不到也不需要拿到
           callback(
             new Error(transformI18n($t("login.pureVerifyCodeCorrectReg")))
           );

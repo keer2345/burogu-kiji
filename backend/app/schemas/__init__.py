@@ -1,4 +1,6 @@
 from app.schemas.auth import (
+    CaptchaData,
+    CaptchaResponse,
     LoginData,
     LoginRequest,
     LoginResponse,
@@ -12,6 +14,8 @@ from app.schemas.auth import (
 )
 
 __all__ = [
+    "CaptchaData",
+    "CaptchaResponse",
     "LoginData",
     "LoginRequest",
     "LoginResponse",
