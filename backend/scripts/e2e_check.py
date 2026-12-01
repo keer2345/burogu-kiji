@@ -1,4 +1,4 @@
-"""分类 / 标签 / 文章 / 点赞 全链路回归检查。
+"""分类 / 标签 / 文章 / 站点配置 / 点赞 全链路回归检查。
 
 需要先起服务（脚本会往库里写测试数据，跑完自动清理）：
 
@@ -48,6 +48,7 @@ from app.models import (  # noqa: E402
     Post,
     PostLike,
     PostTag,
+    SiteConfig,
     Tag,
     User,
 )
@@ -129,11 +130,13 @@ def cleanup() -> None:
         for tag in s.exec(select(Tag)).all():
             if tag.name.startswith("E2E") or tag.name in ("Vue", "Vue3"):
                 s.delete(tag)
+        for row in s.exec(select(SiteConfig).where(SiteConfig.key.like("e2e_%"))).all():
+            s.delete(row)
         s.commit()
 
 
 def counts() -> dict[str, int]:
-    models = (Category, Tag, Post, PostTag, PostLike)
+    models = (Category, Tag, Post, PostTag, PostLike, SiteConfig)
     with Session(engine) as s:
         return {m.__name__: len(s.exec(select(m)).all()) for m in models}
 
@@ -463,6 +466,89 @@ def check_relations(
     chk("文章删完后分类可删 200", r.status_code == 200, r.text[:120])
 
 
+def check_site_config(c: httpx.Client, h: dict, chk: Checker) -> None:
+    """站点配置：公开读、登录写、JSON 值编码往返。
+
+    这里盯的是两类曾经踩过的坑：`updated_at` 少了 `sa_type` 会让写入 500；
+    值的编码在 create / update / batch 三条路径上不一致，会让同一个 key
+    读回不同类型。
+    """
+    print("== 站点配置 ==")
+    prefix = "e2e_cfg_"
+
+    r = c.get("/api/site-config")
+    chk(
+        "匿名读全量 200",
+        r.status_code == 200 and isinstance(r.json(), dict),
+        r.text[:100],
+    )
+
+    chk("匿名读列表 401", c.get("/api/site-config/list").status_code == 401)
+    chk(
+        "匿名新建 401",
+        c.post("/api/site-config", json={"key": f"{prefix}anon"}).status_code == 401,
+    )
+
+    r = c.post(
+        "/api/site-config",
+        json={"key": f"{prefix}title", "value": "测试标题", "description": "说明"},
+        headers=h,
+    )
+    created = r.json() if r.status_code == 201 else {}
+    chk(
+        "新建 201 且返回 updated_at（时间列不再 500）",
+        r.status_code == 201 and bool(created.get("updated_at")),
+        f"{r.status_code} {r.text[:120]}",
+    )
+    chk(
+        "新建响应里的 value 已解码",
+        created.get("value") == "测试标题",
+        repr(created.get("value")),
+    )
+
+    r = c.post(
+        "/api/site-config", json={"key": f"{prefix}title", "value": "x"}, headers=h
+    )
+    chk("重复 key 409", r.status_code == 409, r.text[:100])
+
+    r = c.put(
+        f"/api/site-config/{prefix}title", json={"value": "改过的标题"}, headers=h
+    )
+    chk(
+        "只改 value 时保留 description",
+        r.status_code == 200 and r.json().get("description") == "说明",
+        r.text[:120],
+    )
+
+    r = c.put("/api/site-config", json={f"{prefix}num": 42}, headers=h)
+    chk(
+        "批量写入返回全量字典",
+        r.status_code == 200 and r.json().get(f"{prefix}num") == 42,
+        r.text[:120],
+    )
+    r = c.get(f"/api/site-config/{prefix}num")
+    chk("数字类型往返一致", r.json() == 42, repr(r.json()))
+
+    r = c.get("/api/site-config/list", headers=h)
+    row = next((x for x in r.json() if x["key"] == f"{prefix}title"), {})
+    chk(
+        "列表带 updated_at 且 value 已解码",
+        bool(row.get("updated_at")) and row.get("value") == "改过的标题",
+        str(row)[:140],
+    )
+
+    r = c.put(f"/api/site-config/{prefix}missing", json={"value": "x"}, headers=h)
+    chk("更新不存在的 key 404（不静默新建）", r.status_code == 404, r.text[:100])
+
+    r = c.post("/api/site-config", json={"key": "k" * 101}, headers=h)
+    chk("超长 key 422", r.status_code == 422, r.text[:100])
+
+    chk(
+        "删除 200",
+        c.delete(f"/api/site-config/{prefix}num", headers=h).status_code == 200,
+    )
+
+
 def check_login_untouched(c: httpx.Client, chk: Checker) -> None:
     """登录接口只要求「行为没变」，不绑定具体状态码。
 
@@ -518,6 +604,7 @@ def main(argv: list[str] | None = None) -> int:
             cat = check_categories(c, h, chk)
             tag = check_tags(c, h, chk)
             post = check_posts(c, h, cat, chk)
+            check_site_config(c, h, chk)
             check_likes(c, h, ha, post, chk)
             check_relations(c, h, cat, tag, post, chk)
             check_login_untouched(c, chk)

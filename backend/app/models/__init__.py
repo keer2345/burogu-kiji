@@ -1,4 +1,5 @@
 from app.models.post import Category, Post, PostLike, PostTag, Tag
+from app.models.site_config import SiteConfig
 from app.models.user import User
 
 __all__ = [
@@ -8,4 +9,5 @@ __all__ = [
     "Tag",
     "PostTag",
     "PostLike",
+    "SiteConfig",
 ]

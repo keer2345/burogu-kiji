@@ -14,6 +14,11 @@ from app.schemas.auth import (
 )
 from app.schemas.category import CategoryCreate, CategoryOut, CategoryUpdate
 from app.schemas.post import PostCreate, PostDetail, PostOut, PostUpdate
+from app.schemas.site_config import (
+    SiteConfigCreate,
+    SiteConfigOut,
+    SiteConfigUpdate,
+)
 from app.schemas.tag import TagCreate, TagOut, TagUpdate
 
 __all__ = [
@@ -39,4 +44,7 @@ __all__ = [
     "TagCreate",
     "TagUpdate",
     "TagOut",
+    "SiteConfigCreate",
+    "SiteConfigUpdate",
+    "SiteConfigOut",
 ]
