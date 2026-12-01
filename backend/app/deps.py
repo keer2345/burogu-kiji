@@ -11,6 +11,7 @@ from sqlmodel import Session, select
 from app.database import get_session
 from app.models import User
 from app.security import decode_access_token
+from app.token_revocation import is_token_revoked
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ def _unauthorized(detail: str = "登录状态无效或已过期") -> HTTPExcepti
 def get_current_user(credentials: BearerDep, session: SessionDep) -> User:
     """从 Bearer 令牌解析出当前用户。
 
-    任何一步失败（无令牌 / 签名错 / 已过期 / 用户被删）统一返回 401，
+    任何一步失败（无令牌 / 签名错 / 已过期 / 已被吊销 / 用户被删）统一返回 401，
     不区分具体原因，避免向调用方泄漏"令牌有效但用户不存在"这类信息。
     具体原因只写服务端日志：排查时看得到，攻击者看不到。
     """
@@ -63,6 +64,17 @@ def get_current_user(credentials: BearerDep, session: SessionDep) -> User:
 
     username = payload.get("sub")
     if not isinstance(username, str) or not username:
+        raise _unauthorized()
+
+    # 吊销校验：登出、刷新轮换之后的旧令牌，签名和有效期都还成立，
+    # 只能靠 jti 名单否掉。没有 jti 的令牌无从判断是否被吊销，
+    # 一律拒掉 —— 现在的签发逻辑必然带 jti，缺它只能说明是伪造或极旧的令牌。
+    jti = payload.get("jti")
+    if not isinstance(jti, str) or not jti:
+        logger.warning("令牌缺少 jti 声明，无法校验吊销状态：sub=%r", username)
+        raise _unauthorized()
+    if is_token_revoked(jti):
+        logger.info("已吊销的访问令牌被使用：sub=%r jti=%s", username, jti)
         raise _unauthorized()
 
     user = session.exec(select(User).where(User.username == username)).first()

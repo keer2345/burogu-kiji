@@ -36,6 +36,22 @@ class RefreshRequest(BaseModel):
     refreshToken: str
 
 
+class LogoutRequest(BaseModel):
+    """登出请求体，字段全部可选。
+
+    标准做法是 accessToken 走 Authorization 头，这里额外允许放进 body：
+    前端的通用拦截器会在 accessToken 过期时自动去刷新，刷新失败又回调登出，
+    登出再发请求 —— 会形成递归，所以登出接口被排除在拦截器之外，
+    令牌由调用方显式带上。两种方式都支持，curl 调试也方便。
+
+    两枚令牌都容错：前端清理本地存储时可能只剩一枚过期令牌，
+    登出不该因此失败。
+    """
+
+    accessToken: str | None = None
+    refreshToken: str | None = None
+
+
 class UserInfo(BaseModel):
     """对外暴露的用户信息 —— 刻意不含 hashed_password 等敏感字段。
 
@@ -87,7 +103,8 @@ class LoginData(BaseModel):
     # 字段顺序即 JSON 输出顺序，与前端 UserResult 的声明保持一致
     accessToken: str
     # 刷新令牌：accessToken 过期后用它换一对新令牌。
-    # 服务端不存状态，所以是「轮换」而非「吊销」——旧刷新令牌在自身过期前仍可用。
+    # 刷新即轮换：旧刷新令牌当场记入吊销名单（app/token_revocation.py），
+    # 不能再次使用。
     refreshToken: str = ""
     # 序列化为 ISO 8601 字符串（如 2026-12-04T03:32:08Z），
     # 前端 `new Date(expires).getTime()` 取过期时间戳
@@ -130,3 +147,15 @@ class MeResponse(BaseModel):
     code: int = 0
     message: str = "success"
     data: UserInfo
+
+
+class LogoutData(BaseModel):
+    """登出结果。revoked 是本次新记入吊销名单的令牌数（幂等，重复登出为 0）。"""
+
+    revoked: int = 0
+
+
+class LogoutResponse(BaseModel):
+    code: int = 0
+    message: str = "已退出登录"
+    data: LogoutData = Field(default_factory=LogoutData)

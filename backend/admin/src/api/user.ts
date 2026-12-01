@@ -60,6 +60,25 @@ export const refreshTokenApi = (data?: object) => {
   return http.request<UserResult>("post", "/api/auth/refresh-token", { data });
 };
 
+/**
+ * 登出：把令牌交给后端记入吊销名单
+ *
+ * accessToken / refreshToken 都放在 body 里，而不是走 Authorization 头。
+ * 原因在拦截器：accessToken 过期时它会先去刷新，刷新失败又回调 logOut，
+ * 而 logOut 又会调本接口 —— 死循环。所以本接口在 src/utils/http/index.ts
+ * 的请求白名单里，不参与自动附加与刷新。
+ */
+export const logoutApi = (data?: {
+  accessToken?: string;
+  refreshToken?: string;
+}) => {
+  return http.request<{ code: number; message: string; data?: { revoked: number } }>(
+    "post",
+    "/api/auth/logout",
+    { data }
+  );
+};
+
 /** 个人安全日志（后端暂未实现，占位） */
 export const getMineLogs = (data?: object) => {
   return http.request<{

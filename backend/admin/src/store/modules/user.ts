@@ -11,10 +11,17 @@ import {
   type UserResult,
   type RefreshTokenResult,
   getLogin,
+  logoutApi,
   refreshTokenApi
 } from "@/api/user";
 import { useMultiTagsStoreHook } from "./multiTags";
-import { type DataInfo, setToken, removeToken, userKey } from "@/utils/auth";
+import {
+  type DataInfo,
+  getToken,
+  setToken,
+  removeToken,
+  userKey
+} from "@/utils/auth";
 
 export const useUserStore = defineStore("pure-user", {
   state: (): userType => ({
@@ -92,8 +99,20 @@ export const useUserStore = defineStore("pure-user", {
           });
       });
     },
-    /** 前端登出（不调用接口） */
+    /** 登出（先通知后端吊销令牌，再清理本地状态） */
     logOut() {
+      // 不 await：登出必须立刻完成，后端吊销是尽力而为 ——
+      // 断网、令牌已过期都不该把用户卡在页面上。
+      // 后端侧令牌要么已被吊销，要么本来就到期失效，不存在「留着更安全」的情况。
+      const token = getToken();
+      if (token?.accessToken || token?.refreshToken) {
+        logoutApi({
+          accessToken: token.accessToken,
+          refreshToken: token.refreshToken
+        }).catch(() => {
+          /* 静默失败：本地清理照常进行 */
+        });
+      }
       this.username = "";
       this.roles = [];
       this.permissions = [];

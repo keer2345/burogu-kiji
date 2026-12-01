@@ -71,8 +71,17 @@ class PureHttp {
           PureHttp.initConfig.beforeRequestCallback(config);
           return config;
         }
-        /** 请求白名单，放置一些不需要`token`的接口（通过设置请求白名单，防止`token`过期后再请求造成的死循环问题） */
-        const whiteList = ["/refresh-token", "/login", "/api/auth/login"];
+        /**
+         * 请求白名单，放置一些不需要`token`的接口（通过设置请求白名单，防止`token`过期后再请求造成的死循环问题）
+         * `/api/auth/logout` 也在其中：登出时手上可能只剩一枚已经过期的令牌，
+         * 若走下面的自动刷新逻辑，会变成 logOut → 刷新失败 → logOut 的递归。
+         */
+        const whiteList = [
+          "/refresh-token",
+          "/login",
+          "/api/auth/login",
+          "/api/auth/logout"
+        ];
         return whiteList.some(url => config.url.endsWith(url))
           ? config
           : new Promise(resolve => {

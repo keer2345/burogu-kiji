@@ -1,18 +1,23 @@
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import jwt
 from fastapi import APIRouter, HTTPException, Request, status
 from sqlmodel import select
 
 from app.config import ACCESS_TOKEN_EXPIRE_HOURS
-from app.deps import CurrentUser, SessionDep
+from app.deps import BearerDep, CurrentUser, SessionDep
 from app.models import User
 from app.rate_limit import rate_limit
 from app.schemas import (
     LoginData,
     LoginRequest,
     LoginResponse,
+    LogoutData,
+    LogoutRequest,
+    LogoutResponse,
     MeResponse,
     RefreshRequest,
     UserInfo,
@@ -21,10 +26,12 @@ from app.security import (
     DUMMY_HASH,
     create_access_token,
     create_refresh_token,
+    decode_access_token,
     decode_refresh_token,
     verify_and_upgrade,
     verify_password,
 )
+from app.token_revocation import RevocationEntry, is_token_revoked, revoke_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +73,35 @@ def _issue_session(user: User) -> LoginData:
         access_token=create_access_token(user.username),
         refresh_token=create_refresh_token(user.username),
         expires=expires_at,
+    )
+
+
+def _revocation_entry(
+    token: str,
+    decode: Callable[[str], dict[str, Any]],
+    reason: str,
+) -> RevocationEntry | None:
+    """把一枚令牌折叠成吊销名单条目；令牌不可用（过期/损坏/类型不符）时返回 None。
+
+    登出是「尽最大努力」的语义：前端手上可能只剩一枚已经过期的令牌，
+    此时吊销它没有意义（它本来就失效了），但也不该让整个请求失败。
+    """
+    try:
+        payload = decode(token)
+    except jwt.PyJWTError as exc:
+        logger.info("登出时跳过一枚不可用的令牌：%s - %s", type(exc).__name__, exc)
+        return None
+
+    jti = payload.get("jti")
+    if not isinstance(jti, str) or not jti:
+        logger.info("登出时跳过一枚缺少 jti 的令牌")
+        return None
+    subject = payload.get("sub")
+    return (
+        jti,
+        payload.get("exp"),
+        subject if isinstance(subject, str) else "",
+        reason,
     )
 
 
@@ -120,10 +156,11 @@ def login(req: LoginRequest, session: SessionDep, request: Request):
     summary="刷新访问令牌",
     description=(
         "用 refreshToken 换一对新的 accessToken / refreshToken。"
-        "服务端不保存令牌状态，所以这是「轮换」而非「吊销」："
-        "旧刷新令牌在自身过期前仍然可用，要真正吊销需引入 jti + 存储。"
+        "旧 refreshToken 当场记入吊销名单（轮换），再次提交会被拒；"
+        "旧 accessToken 不随刷新失效，它有自己的 exp，"
+        "要立刻作废请调用 /api/auth/logout。"
     ),
-    responses={401: {"description": "刷新令牌无效、类型不符或已过期"}},
+    responses={401: {"description": "刷新令牌无效、已吊销、类型不符或已过期"}},
 )
 def refresh_token(req: RefreshRequest, session: SessionDep):
     # 只接受 refresh 类型：访问令牌拿到这里会被 decode 拒绝（token_type 不符）。
@@ -140,13 +177,66 @@ def refresh_token(req: RefreshRequest, session: SessionDep):
         logger.warning("刷新令牌缺少有效的 sub 声明")
         raise _session_expired()
 
+    # 已吊销的刷新令牌被再次使用，通常意味着它已经从别处泄漏出去了：
+    # 正常客户端刷新成功后会立刻换用新令牌，不会拿旧的重放。
+    jti = payload.get("jti")
+    if not isinstance(jti, str) or not jti:
+        logger.warning("刷新令牌缺少 jti 声明：sub=%r", username)
+        raise _session_expired()
+    if is_token_revoked(jti):
+        logger.warning("已吊销的刷新令牌被重复使用：sub=%r jti=%s", username, jti)
+        raise _session_expired()
+
     user = session.exec(select(User).where(User.username == username)).first()
     if user is None:
         # 账号被删后，手里未过期的刷新令牌不能继续换新令牌
         logger.warning("刷新令牌有效，但用户已不存在：%r", username)
         raise _session_expired()
 
-    return LoginResponse(data=_issue_session(user))
+    data = _issue_session(user)
+    # 轮换：旧刷新令牌立刻作废。放在签发**之后**，这样万一签发失败，
+    # 用户手上的旧令牌还是可用的，不至于被直接踢下线。
+    revoke_tokens([(jti, payload.get("exp"), username, "rotate")])
+    return LoginResponse(data=data)
+
+
+@router.post(
+    "/logout",
+    response_model=LogoutResponse,
+    summary="退出登录（吊销令牌）",
+    description=(
+        "把当前 accessToken（Authorization 头）与 refreshToken（请求体）的 jti "
+        "记入吊销名单，这两个令牌即使还在有效期内，之后也会被 401 拒绝。"
+        "接口幂等：重复登出、令牌已过期或已损坏都不会报错，"
+        "前端可以在本地清理存储之前放心调用。"
+    ),
+)
+def logout(credentials: BearerDep, req: LogoutRequest | None = None):
+    candidates: list[tuple[str, Callable[[str], dict[str, Any]]]] = []
+
+    # accessToken 可以从 Authorization 头来（标准做法），也可以放在 body
+    # （前端拦截器被排除在登出接口之外，见 LogoutRequest 的说明）。
+    if credentials is not None:
+        candidates.append((credentials.credentials, decode_access_token))
+    if req is not None and req.accessToken:
+        candidates.append((req.accessToken, decode_access_token))
+    # refreshToken 没法放请求头，只能走 body。没有它也能登出，
+    # 只是那枚刷新令牌会一直活到自己的 exp。
+    if req is not None and req.refreshToken:
+        candidates.append((req.refreshToken, decode_refresh_token))
+
+    # 头与 body 可能带同一枚令牌，按 jti 去重，否则 revoked 计数会重复。
+    entries: list[RevocationEntry] = []
+    seen: set[str] = set()
+    for token, decode in candidates:
+        entry = _revocation_entry(token, decode, "logout")
+        if entry is not None and entry[0] not in seen:
+            seen.add(entry[0])
+            entries.append(entry)
+
+    revoked = revoke_tokens(entries)
+    logger.info("用户登出，吊销令牌 %d 枚", revoked)
+    return LogoutResponse(data=LogoutData(revoked=revoked))
 
 
 @router.get(

@@ -1,3 +1,5 @@
+import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -9,12 +11,31 @@ from app.api import api_router
 from app.config import CORS_ORIGINS
 from app.database import init_db
 from app.rate_limit import AuthRateLimitMiddleware
+from app.token_revocation import revocation_store
+
+# uvicorn 只给自己的 logger 配 handler，app.* 的日志默认没有出口 ——
+# 之前加的 logger.warning（令牌校验失败、限流触发、吊销名单损坏）在本机
+# 一条都打不出来。这里补一个根 handler；uvicorn 的 logger 设置了
+# propagate=False，不会因此重复输出。LOG_LEVEL 可覆盖，默认 INFO。
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     print("---Burogu Kiji Start ... ---")
     init_db()
+    # 令牌过期之后，它的吊销记录就没有意义了，启动时清一遍防止文件无限增长
+    revocation_store.purge()
+    logger.info(
+        "令牌吊销名单：%s（当前 %d 条）",
+        revocation_store.path,
+        revocation_store.count(),
+    )
     yield
     print("---Burogu Kiji End ... ---")
 
