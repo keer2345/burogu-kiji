@@ -24,7 +24,7 @@ from sqlmodel import Session, select
 
 from app.models import Category, Post, PostLike, PostTag, Tag
 from app.schemas import PostCreate, PostUpdate
-from app.services.taxonomy_service import slug_from_name, unique_slug
+from app.services.category_service import slug_from_name, unique_slug
 
 # 标签名上限与 Tag.name 的 max_length 对齐：不提前拦，Postgres 会以
 # "value too long for type character varying(50)" 的形式报 500

@@ -12,8 +12,7 @@ from app.schemas.auth import (
     Token,
     UserInfo,
 )
-from app.schemas.post import PostCreate, PostDetail, PostOut, PostUpdate
-from app.schemas.taxonomy import (
+from app.schemas.category import (
     CategoryCreate,
     CategoryOut,
     CategoryUpdate,
@@ -21,6 +20,7 @@ from app.schemas.taxonomy import (
     TagOut,
     TagUpdate,
 )
+from app.schemas.post import PostCreate, PostDetail, PostOut, PostUpdate
 
 __all__ = [
     "CaptchaData",

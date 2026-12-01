@@ -20,7 +20,7 @@ from app.schemas import (
     TagOut,
     TagUpdate,
 )
-from app.services import taxonomy_service
+from app.services import category_service
 
 router_categories = APIRouter(prefix="/api/categories", tags=["分类"])
 router_tags = APIRouter(prefix="/api/tags", tags=["标签"])
@@ -39,7 +39,7 @@ _CONFLICT = {409: {"description": "名称或 slug 与已有记录冲突"}}
     description="公开接口，按 sort 升序返回，含每个分类下的文章数。",
 )
 def list_categories(session: SessionDep):
-    return taxonomy_service.list_categories(session)
+    return category_service.list_categories(session)
 
 
 @router_categories.get(
@@ -49,7 +49,7 @@ def list_categories(session: SessionDep):
     responses=_NOT_FOUND,
 )
 def get_category(category_id: int, session: SessionDep):
-    return taxonomy_service.get_category(session, category_id)
+    return category_service.get_category(session, category_id)
 
 
 @router_categories.post(
@@ -69,7 +69,7 @@ def get_category(category_id: int, session: SessionDep):
     },
 )
 def create_category(data: CategoryCreate, session: SessionDep, user: CurrentUser):
-    return taxonomy_service.create_category(session, data)
+    return category_service.create_category(session, data)
 
 
 @router_categories.put(
@@ -87,7 +87,7 @@ def create_category(data: CategoryCreate, session: SessionDep, user: CurrentUser
 def update_category(
     category_id: int, data: CategoryUpdate, session: SessionDep, user: CurrentUser
 ):
-    return taxonomy_service.update_category(session, category_id, data)
+    return category_service.update_category(session, category_id, data)
 
 
 @router_categories.delete(
@@ -100,7 +100,7 @@ def update_category(
     responses={**_UNAUTHORIZED, **_NOT_FOUND, 409: {"description": "分类下仍有文章"}},
 )
 def delete_category(category_id: int, session: SessionDep, user: CurrentUser):
-    taxonomy_service.delete_category(session, category_id)
+    category_service.delete_category(session, category_id)
     return {"ok": True}
 
 
@@ -114,7 +114,7 @@ def delete_category(category_id: int, session: SessionDep, user: CurrentUser):
     description="公开接口，按名称排序，含每个标签下的文章数。",
 )
 def list_tags(session: SessionDep):
-    return taxonomy_service.list_tags(session)
+    return category_service.list_tags(session)
 
 
 @router_tags.get(
@@ -124,7 +124,7 @@ def list_tags(session: SessionDep):
     responses=_NOT_FOUND,
 )
 def get_tag(tag_id: int, session: SessionDep):
-    return taxonomy_service.get_tag(session, tag_id)
+    return category_service.get_tag(session, tag_id)
 
 
 @router_tags.post(
@@ -143,7 +143,7 @@ def get_tag(tag_id: int, session: SessionDep):
     },
 )
 def create_tag(data: TagCreate, session: SessionDep, user: CurrentUser):
-    return taxonomy_service.create_tag(session, data)
+    return category_service.create_tag(session, data)
 
 
 @router_tags.put(
@@ -159,7 +159,7 @@ def create_tag(data: TagCreate, session: SessionDep, user: CurrentUser):
     },
 )
 def update_tag(tag_id: int, data: TagUpdate, session: SessionDep, user: CurrentUser):
-    return taxonomy_service.update_tag(session, tag_id, data)
+    return category_service.update_tag(session, tag_id, data)
 
 
 @router_tags.delete(
@@ -172,5 +172,5 @@ def update_tag(tag_id: int, data: TagUpdate, session: SessionDep, user: CurrentU
     responses={**_UNAUTHORIZED, **_NOT_FOUND},
 )
 def delete_tag(tag_id: int, session: SessionDep, user: CurrentUser):
-    taxonomy_service.delete_tag(session, tag_id)
+    category_service.delete_tag(session, tag_id)
     return {"ok": True}

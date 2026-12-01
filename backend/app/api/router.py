@@ -3,8 +3,8 @@
 from fastapi import APIRouter
 
 from app.api.auth import router as auth_router
+from app.api.categories import router_categories, router_tags
 from app.api.posts import router as posts_router
-from app.api.taxonomy import router_categories, router_tags
 
 api_router = APIRouter()
 
