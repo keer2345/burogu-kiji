@@ -86,11 +86,33 @@ def get_current_user(credentials: BearerDep, session: SessionDep) -> User:
 
 type CurrentUser = Annotated[User, Depends(get_current_user)]
 
+
+def get_current_user_optional(
+    credentials: BearerDep, session: SessionDep
+) -> User | None:
+    """同 get_current_user，但"没带令牌/令牌无效"时返回 None 而不是 401。
+
+    用在「登录与否都能访问、但可见内容不同」的端点上，例如文章列表：
+    匿名只能看已发布，登录后（后台）能看草稿。
+    令牌无效时按匿名处理，不报错 —— 公开页面不该因为令牌过期变成一片 401。
+    """
+    if credentials is None:
+        return None
+    try:
+        return get_current_user(credentials, session)
+    except HTTPException:
+        return None
+
+
+type OptionalUser = Annotated[User | None, Depends(get_current_user_optional)]
+
 __all__ = [
     "BearerDep",
     "CurrentUser",
+    "OptionalUser",
     "SessionDep",
     "bearer_scheme",
     "get_current_user",
+    "get_current_user_optional",
     "get_session",
 ]

@@ -12,6 +12,7 @@ from app.schemas.auth import (
     Token,
     UserInfo,
 )
+from app.schemas.post import PostCreate, PostDetail, PostOut, PostUpdate
 
 __all__ = [
     "CaptchaData",
@@ -26,4 +27,8 @@ __all__ = [
     "RefreshRequest",
     "Token",
     "UserInfo",
+    "PostCreate",
+    "PostUpdate",
+    "PostOut",
+    "PostDetail",
 ]
