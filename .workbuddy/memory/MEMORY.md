@@ -48,3 +48,13 @@ cd backend/admin && pnpm build && cd -
 - 前端提交前跑 `pnpm exec eslint <改动文件> --max-warnings 0`
   与 `pnpm exec vue-tsc --noEmit --skipLibCheck`（仓库有 18 处既有类型报错，
   只看本次改动文件是否为 0）。
+
+## 四、推送约定（硬性要求）
+
+**只推送 `main` 分支**，`dev` 等本地分支不上传。
+
+- 远程：`origin` → `https://github.com/keer2345/burogu-kiji.git`
+  （地址已配好，不要改成 `burogu-kiji-`，那个带尾连字符的名字是以前的笔误）。
+- 推送命令统一用 `git push`，不加 `--all` / `--mirror` / `--tags`；
+  要推别的分支必须单独显式指定并先跟用户确认。
+- 首次绑定上游用 `git push -u origin main`，之后 `git push` 即可。
