@@ -75,7 +75,7 @@ def login(req: LoginRequest, session: SessionDep, request: Request):
     token = create_access_token(user.username)
     return LoginResponse(
         data=LoginData(
-            user=UserInfo.model_validate(user),
+            user=UserInfo.from_user(user),
             access_token=token,
             expires_in=ACCESS_TOKEN_EXPIRE_HOURS * 3600,
         )
@@ -90,4 +90,4 @@ def login(req: LoginRequest, session: SessionDep, request: Request):
     responses={401: {"description": "缺少令牌、令牌无效或已过期"}},
 )
 def read_me(current_user: CurrentUser):
-    return MeResponse(data=UserInfo.model_validate(current_user))
+    return MeResponse(data=UserInfo.from_user(current_user))

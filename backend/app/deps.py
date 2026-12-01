@@ -1,5 +1,6 @@
 """公共依赖 —— 统一从这里导入 SessionDep / CurrentUser / get_current_user"""
 
+import logging
 from typing import Annotated
 
 import jwt
@@ -10,6 +11,8 @@ from sqlmodel import Session, select
 from app.database import get_session
 from app.models import User
 from app.security import decode_access_token
+
+logger = logging.getLogger(__name__)
 
 # 数据库会话依赖。
 # 用 Annotated 而不是 `session: Session = Depends(get_session)`：
@@ -45,13 +48,17 @@ def get_current_user(credentials: BearerDep, session: SessionDep) -> User:
 
     任何一步失败（无令牌 / 签名错 / 已过期 / 用户被删）统一返回 401，
     不区分具体原因，避免向调用方泄漏"令牌有效但用户不存在"这类信息。
+    具体原因只写服务端日志：排查时看得到，攻击者看不到。
     """
     if credentials is None:
         raise _unauthorized("缺少访问令牌")
 
     try:
         payload = decode_access_token(credentials.credentials)
-    except jwt.PyJWTError:
+    except jwt.PyJWTError as exc:
+        # 最常见的两种：ExpiredSignatureError（过期）、
+        # InvalidSignatureError（SECRET_KEY 换过，旧 token 全部失效）
+        logger.warning("令牌校验失败：%s - %s", type(exc).__name__, exc)
         raise _unauthorized() from None
 
     username = payload.get("sub")
@@ -60,6 +67,7 @@ def get_current_user(credentials: BearerDep, session: SessionDep) -> User:
 
     user = session.exec(select(User).where(User.username == username)).first()
     if user is None:
+        logger.warning("令牌有效，但用户已不存在：%r", username)
         raise _unauthorized()
     return user
 
