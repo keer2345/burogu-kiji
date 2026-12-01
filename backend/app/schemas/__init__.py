@@ -3,6 +3,7 @@ from app.schemas.auth import (
     LoginRequest,
     LoginResponse,
     MeResponse,
+    RefreshRequest,
     Token,
     UserInfo,
 )
@@ -12,6 +13,7 @@ __all__ = [
     "LoginRequest",
     "LoginResponse",
     "MeResponse",
+    "RefreshRequest",
     "Token",
     "UserInfo",
 ]

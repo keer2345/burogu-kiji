@@ -12,13 +12,25 @@ JWT 用 PyJWT（HS256），密钥取 .env 的 SECRET_KEY。
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 from warnings import warn
 
 import jwt
 from pwdlib import PasswordHash, exceptions
 from pwdlib.hashers import argon2, bcrypt
 
-from app.config import ACCESS_TOKEN_EXPIRE_HOURS, ALGORITHM, SECRET_KEY
+from app.config import (
+    ACCESS_TOKEN_EXPIRE_HOURS,
+    ALGORITHM,
+    REFRESH_TOKEN_EXPIRE_DAYS,
+    SECRET_KEY,
+)
+
+# 令牌类型，写进载荷的 token_type 声明。
+# 两种令牌共用同一把 SECRET_KEY，只有靠这个声明才能区分用途，
+# 否则长效的刷新令牌可以直接当访问令牌调用业务接口。
+ACCESS_TOKEN_TYPE = "access"
+REFRESH_TOKEN_TYPE = "refresh"
 
 # HS256 的密钥短于 256 bit 时签名强度会被削弱，PyJWT 也会对每次签/验发警告。
 # 这里在启动时提示一次可执行的修复方式，避免刷屏且没人看懂。
@@ -66,18 +78,67 @@ def verify_and_upgrade(
         return False, None
 
 
-def create_access_token(subject: str, expires_delta: timedelta | None = None) -> str:
-    """签发访问令牌。
-
-    subject 用 username（人类可读，方便排查；且 username 有唯一索引）。
-    载荷含 iat / exp，PyJWT 在 decode 时会自动校验过期。
-    """
+def _encode(subject: str, token_type: str, expires_delta: timedelta) -> str:
     now = datetime.now(UTC)
-    expire = now + (expires_delta or timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS))
-    payload: dict[str, Any] = {"sub": subject, "iat": now, "exp": expire}
+    payload: dict[str, Any] = {
+        "sub": subject,
+        "token_type": token_type,
+        # jti 保证每枚令牌唯一。没有它，同一秒内为同一用户签发的两份令牌
+        # 载荷完全相同（PyJWT 把时间压到秒），产出就是同一串字符，
+        # 「轮换刷新令牌」形同虚设，日志里也无法区分是哪一次签发的。
+        # 将来做吊销（黑名单）时，jti 也是天然的键。
+        "jti": uuid4().hex,
+        "iat": now,
+        "exp": now + expires_delta,
+    }
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
 
+def create_access_token(subject: str, expires_delta: timedelta | None = None) -> str:
+    """签发访问令牌（短效，用于每次请求的 Authorization 头）。
+
+    subject 用 username（人类可读，方便排查；且 username 有唯一索引）。
+    载荷含 token_type / iat / exp，PyJWT 在 decode 时会自动校验过期。
+    """
+    return _encode(
+        subject,
+        ACCESS_TOKEN_TYPE,
+        expires_delta or timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS),
+    )
+
+
+def create_refresh_token(subject: str, expires_delta: timedelta | None = None) -> str:
+    """签发刷新令牌（长效，只用于换取新的访问令牌）。"""
+    return _encode(
+        subject,
+        REFRESH_TOKEN_TYPE,
+        expires_delta or timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS),
+    )
+
+
+def decode_token(token: str, expected_type: str) -> dict[str, Any]:
+    """解码并校验令牌，同时确认令牌类型符合预期。
+
+    签名错误、格式错误、已过期都会抛 jwt.PyJWTError；
+    类型不符抛 jwt.InvalidTokenError（同一族，调用方一并捕获即可）。
+
+    类型校验不是可选项：两种令牌都是用同一把 SECRET_KEY 签的，
+    若不区分，7 天有效的刷新令牌就能当访问令牌直接调用业务接口，
+    等于把短效令牌的意义抹掉了。
+    """
+    payload: dict[str, Any] = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+    if payload.get("token_type") != expected_type:
+        raise jwt.InvalidTokenError(
+            f"令牌类型不符：期望 {expected_type}，实际 {payload.get('token_type')!r}"
+        )
+    return payload
+
+
 def decode_access_token(token: str) -> dict[str, Any]:
-    """解码并校验令牌。签名错误、格式错误、已过期都会抛 jwt.PyJWTError。"""
-    return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+    """解码访问令牌。签名错误、格式错误、已过期、类型不符都会抛 jwt.PyJWTError。"""
+    return decode_token(token, ACCESS_TOKEN_TYPE)
+
+
+def decode_refresh_token(token: str) -> dict[str, Any]:
+    """解码刷新令牌。访问令牌放到这里会被拒（类型不符）。"""
+    return decode_token(token, REFRESH_TOKEN_TYPE)

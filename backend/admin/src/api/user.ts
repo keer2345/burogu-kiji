@@ -30,6 +30,9 @@ export type UserInfoResult = {
   data: UserInfo;
 };
 
+/** 刷新令牌的返回值与登录一致（store 里的 handRefreshToken 会直接 setToken） */
+export type RefreshTokenResult = UserResult;
+
 /** 登录 */
 export const getLogin = (data?: object) => {
   return http.request<UserResult>("post", "/api/auth/login", { data });

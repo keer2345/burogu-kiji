@@ -30,6 +30,12 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class RefreshRequest(BaseModel):
+    """刷新令牌请求体。字段名 camelCase 是为了对齐前端 refreshTokenApi 的入参。"""
+
+    refreshToken: str
+
+
 class UserInfo(BaseModel):
     """对外暴露的用户信息 —— 刻意不含 hashed_password 等敏感字段。
 
@@ -80,8 +86,8 @@ class LoginData(BaseModel):
 
     # 字段顺序即 JSON 输出顺序，与前端 UserResult 的声明保持一致
     accessToken: str
-    # 后端暂未实现刷新接口，先给空串占位。
-    # 前端只在 expires 过期后才会用到它，那时会因 404 走登出流程（可接受）。
+    # 刷新令牌：accessToken 过期后用它换一对新令牌。
+    # 服务端不存状态，所以是「轮换」而非「吊销」——旧刷新令牌在自身过期前仍可用。
     refreshToken: str = ""
     # 序列化为 ISO 8601 字符串（如 2026-12-04T03:32:08Z），
     # 前端 `new Date(expires).getTime()` 取过期时间戳
@@ -94,11 +100,17 @@ class LoginData(BaseModel):
 
     @classmethod
     def from_user(
-        cls, user: User, *, access_token: str, expires: datetime
+        cls,
+        user: User,
+        *,
+        access_token: str,
+        expires: datetime,
+        refresh_token: str = "",
     ) -> "LoginData":
         roles, permissions = _authz(user)
         return cls(
             accessToken=access_token,
+            refreshToken=refresh_token,
             expires=expires,
             avatar=user.avatar or "",
             username=user.username,

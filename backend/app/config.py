@@ -10,6 +10,10 @@ DATABASE_URL = os.environ["DATABASE_URL"]
 SECRET_KEY = os.environ["SECRET_KEY"]
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_HOURS = 72
+# 刷新令牌有效期。前端「记住我」默认 7 天，保持一致。
+# 刷新接口会成对下发新的刷新令牌，但服务端不存状态，
+# 旧刷新令牌在自身过期前仍可用（要真正吊销需引入 jti + 存储）。
+REFRESH_TOKEN_EXPIRE_DAYS = 7
 
 CORS_ORIGINS = os.getenv(
     "CORS_ORIGINS",

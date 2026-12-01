@@ -1,5 +1,7 @@
+import logging
 from datetime import UTC, datetime, timedelta
 
+import jwt
 from fastapi import APIRouter, HTTPException, Request, status
 from sqlmodel import select
 
@@ -7,19 +9,33 @@ from app.config import ACCESS_TOKEN_EXPIRE_HOURS
 from app.deps import CurrentUser, SessionDep
 from app.models import User
 from app.rate_limit import rate_limit
-from app.schemas import LoginData, LoginRequest, LoginResponse, MeResponse, UserInfo
+from app.schemas import (
+    LoginData,
+    LoginRequest,
+    LoginResponse,
+    MeResponse,
+    RefreshRequest,
+    UserInfo,
+)
 from app.security import (
     DUMMY_HASH,
     create_access_token,
+    create_refresh_token,
+    decode_refresh_token,
     verify_and_upgrade,
     verify_password,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth", tags=["认证"])
 
 # "用户不存在" 与 "密码错误" 必须返回完全一致的响应体与状态码，
 # 否则调用方可以用它来枚举哪些用户名真实存在。
 _INVALID_CREDENTIALS = "用户名或密码错误"
+# 刷新令牌无效时统一文案：不区分「格式错 / 过期 / 类型不符 / 用户已删」，
+# 具体原因只进服务端日志。
+_SESSION_EXPIRED = "登录状态已失效，请重新登录"
 
 
 def _invalid_credentials() -> HTTPException:
@@ -27,6 +43,29 @@ def _invalid_credentials() -> HTTPException:
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail=_INVALID_CREDENTIALS,
         headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def _session_expired() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=_SESSION_EXPIRED,
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def _issue_session(user: User) -> LoginData:
+    """签发一对令牌并组装响应体（登录与刷新共用同一套字段）。"""
+    # expires 截到秒：前端用 new Date(expires) 解析，微秒位（如 .336128Z）
+    # 在部分浏览器里不符合 ECMAScript 的日期格式，可能得到 Invalid Date。
+    expires_at = (
+        datetime.now(UTC) + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
+    ).replace(microsecond=0)
+    return LoginData.from_user(
+        user,
+        access_token=create_access_token(user.username),
+        refresh_token=create_refresh_token(user.username),
+        expires=expires_at,
     )
 
 
@@ -72,15 +111,42 @@ def login(req: LoginRequest, session: SessionDep, request: Request):
         session.commit()
         session.refresh(user)
 
-    token = create_access_token(user.username)
-    # expires 截到秒：前端用 new Date(expires) 解析，微秒位（如 .336128Z）
-    # 在部分浏览器里不符合 ECMAScript 的日期格式，可能得到 Invalid Date。
-    expires_at = (
-        datetime.now(UTC) + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
-    ).replace(microsecond=0)
-    return LoginResponse(
-        data=LoginData.from_user(user, access_token=token, expires=expires_at)
-    )
+    return LoginResponse(data=_issue_session(user))
+
+
+@router.post(
+    "/refresh-token",
+    response_model=LoginResponse,
+    summary="刷新访问令牌",
+    description=(
+        "用 refreshToken 换一对新的 accessToken / refreshToken。"
+        "服务端不保存令牌状态，所以这是「轮换」而非「吊销」："
+        "旧刷新令牌在自身过期前仍然可用，要真正吊销需引入 jti + 存储。"
+    ),
+    responses={401: {"description": "刷新令牌无效、类型不符或已过期"}},
+)
+def refresh_token(req: RefreshRequest, session: SessionDep):
+    # 只接受 refresh 类型：访问令牌拿到这里会被 decode 拒绝（token_type 不符）。
+    try:
+        payload = decode_refresh_token(req.refreshToken)
+    except jwt.PyJWTError as exc:
+        # 常见：ExpiredSignatureError（过期）、InvalidSignatureError（换过密钥）、
+        # InvalidTokenError（拿访问令牌来刷新，或格式损坏）
+        logger.warning("刷新令牌校验失败：%s - %s", type(exc).__name__, exc)
+        raise _session_expired() from None
+
+    username = payload.get("sub")
+    if not isinstance(username, str) or not username:
+        logger.warning("刷新令牌缺少有效的 sub 声明")
+        raise _session_expired()
+
+    user = session.exec(select(User).where(User.username == username)).first()
+    if user is None:
+        # 账号被删后，手里未过期的刷新令牌不能继续换新令牌
+        logger.warning("刷新令牌有效，但用户已不存在：%r", username)
+        raise _session_expired()
+
+    return LoginResponse(data=_issue_session(user))
 
 
 @router.get(
