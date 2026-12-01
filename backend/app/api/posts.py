@@ -62,7 +62,12 @@ def get_post(slug: str, session: SessionDep, user: OptionalUser):
     )
 
 
-@router.post("", response_model=PostOut, summary="新建文章")
+@router.post(
+    "",
+    response_model=PostOut,
+    status_code=http_status.HTTP_201_CREATED,
+    summary="新建文章",
+)
 def create_post(data: PostCreate, session: SessionDep, user: CurrentUser):
     return post_service.create_post(session, data)
 
