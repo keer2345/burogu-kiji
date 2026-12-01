@@ -1,11 +1,12 @@
 from datetime import datetime
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 from sqlmodel import select
 
 from app.config import ACCESS_TOKEN_EXPIRE_HOURS
 from app.deps import CurrentUser, SessionDep
 from app.models import User
+from app.rate_limit import rate_limit
 from app.schemas import LoginData, LoginRequest, LoginResponse, MeResponse, UserInfo
 from app.security import (
     DUMMY_HASH,
@@ -34,9 +35,23 @@ def _invalid_credentials() -> HTTPException:
     response_model=LoginResponse,
     summary="账号密码登录",
     description="校验用户名密码，返回 JWT 与用户信息。",
-    responses={401: {"description": "用户名或密码错误"}},
+    responses={
+        401: {"description": "用户名或密码错误"},
+        429: {"description": "请求过于频繁，按 Retry-After 等待后重试"},
+    },
 )
-def login(req: LoginRequest, session: SessionDep):
+# 两个维度同时限制：
+# - 同 IP 每分钟 5 次：挡住单个来源的暴力破解；
+# - 同账号 5 分钟 20 次：即使攻击者换 IP，也没法对同一个账号无限试。
+# 计数在进入函数体之前完成，成功登录后清零，账号是否存在不影响计数方式。
+@rate_limit(
+    per_ip=5,
+    ip_window=60,
+    per_account=20,
+    account_window=300,
+    account_key=lambda kwargs: kwargs["req"].username,
+)
+def login(req: LoginRequest, session: SessionDep, request: Request):
     user = session.exec(select(User).where(User.username == req.username)).first()
 
     if user is None:

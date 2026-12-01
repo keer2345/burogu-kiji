@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api import api_router
 from app.config import CORS_ORIGINS
 from app.database import init_db
+from app.rate_limit import AuthRateLimitMiddleware
 
 
 @asynccontextmanager
@@ -23,6 +24,11 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+# 注意顺序：Starlette 后注册的中间件在外层。限流先注册、CORS 后注册，
+# 这样 CORS 位于最外层 —— 限流返回的 429 也会带上跨域头，
+# 前端才能读到真实状态码，而不是一个看不出原因的 CORS 错误。
+app.add_middleware(AuthRateLimitMiddleware, limit=60, window=60)
 
 app.add_middleware(
     CORSMiddleware,

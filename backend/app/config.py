@@ -16,6 +16,20 @@ CORS_ORIGINS = os.getenv(
     "http://localhost:3000,http://localhost:5173,https://boke.hiromu.top",
 ).split(",")
 
+
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+# 限流开关。压测或本地调试时可以 RATE_LIMIT_ENABLED=false 关掉。
+RATE_LIMIT_ENABLED = _env_flag("RATE_LIMIT_ENABLED", True)
+# 是否信任反向代理传来的 X-Forwarded-For。
+# 只有确实部署在 Nginx 等代理后面时才开启：否则客户端可以伪造该头绕过限流。
+RATE_LIMIT_TRUST_PROXY = _env_flag("RATE_LIMIT_TRUST_PROXY", False)
+
 # GitHub OAuth
 GITHUB_CLIENT_ID = os.environ.get("GITHUB_CLIENT_ID", "")
 GITHUB_CLIENT_SECRET = os.environ.get("GITHUB_CLIENT_SECRET", "")
