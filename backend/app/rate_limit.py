@@ -10,6 +10,18 @@
 **部署前提**：单进程。granian / uvicorn 默认只起 1 个 worker，此时计数是全局
 准确的；多 worker 或多机部署时每个进程各自计数，实际额度会变成 limit × 进程数。
 那种场景应把存储换成 Redis（slowapi 之类），接口形态可以保持不变。
+
+多 worker 下额度到底漏多少，实测过（/api/auth/captcha，limit=5/分钟）：
+
+- workers=1 → 第 6 次 429，成功 5 次；
+- workers=2 → 成功 10 次（第 9 次起开始零星 429）；
+- workers=4 → 成功 20 次。
+
+也就是说**限流仍然生效，但额度被放大到 workers 倍**。还有一个更隐蔽的副作用：
+HTTP/1.1 keep-alive 会把一条连接钉在同一个 worker 上，所以「单连接连续请求」
+只消耗那一个 worker 的额度（仍是 5 次就 429），而「每次新连接」才能打满 5×N。
+同一个客户端换个连接方式，感受到的额度就变了 —— 这也是不能靠调大 limit
+去凑多 worker 的原因。
 """
 
 import functools
