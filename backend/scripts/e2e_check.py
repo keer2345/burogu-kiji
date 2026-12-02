@@ -1,4 +1,4 @@
-"""分类 / 标签 / 文章 / 站点配置 / 友链 / 上传守卫 / 验证码限流 / 点赞 全链路回归检查。
+"""分类 / 标签 / 文章 / 站点配置 / 友链 / 相册 / 上传 / 验证码 / 点赞 全链路回归。
 
 需要先起服务（脚本会往库里写测试数据，跑完自动清理）：
 
@@ -46,8 +46,10 @@ if str(_BACKEND_DIR) not in sys.path:
 
 from app.database import engine  # noqa: E402
 from app.models import (  # noqa: E402
+    Album,
     Category,
     FriendLink,
+    Photo,
     Post,
     PostLike,
     PostTag,
@@ -62,6 +64,7 @@ ALT_USER = "e2e_alt"
 CAT_NAME = "E2E 前端开发"
 TAG_NAME = "E2E-Vue"
 POST_SLUG = "e2e-post"
+ALBUM_TITLE = "E2E 相册"
 
 
 class RateWindowBusy(RuntimeError):
@@ -142,11 +145,26 @@ def cleanup() -> None:
             select(FriendLink).where(FriendLink.name.like("E2E%"))
         ).all():
             s.delete(link)
+        # 相册与照片：Postgres 的外键要求先删子行；只按标题前缀清自己的数据
+        for album in s.exec(select(Album).where(Album.title.like("E2E%"))).all():
+            for photo in s.exec(select(Photo).where(Photo.album_id == album.id)).all():
+                s.delete(photo)
+            s.delete(album)
         s.commit()
 
 
 def counts() -> dict[str, int]:
-    models = (Category, Tag, Post, PostTag, PostLike, SiteConfig, FriendLink)
+    models = (
+        Category,
+        Tag,
+        Post,
+        PostTag,
+        PostLike,
+        SiteConfig,
+        FriendLink,
+        Album,
+        Photo,
+    )
     with Session(engine) as s:
         return {m.__name__: len(s.exec(select(m)).all()) for m in models}
 
@@ -705,6 +723,126 @@ def check_friend_links(c: httpx.Client, h: dict, chk: Checker) -> None:
     c.delete(f"/api/friend-links/{approved_id}", headers=h)
 
 
+def check_albums(c: httpx.Client, h: dict, chk: Checker) -> None:
+    """相册 / 照片。守三件容易静默出错的事：
+
+    1. **路由真的挂上了**：`api/router.py` 漏 include 时相册页整片 404，
+       而接口文件本身看起来完全正常（历史上在上传接口上踩过一模一样的坑）；
+    2. **计数缓存与真实行数一致**：`album.photo_count` 是冗余列，增删照片后
+       不重算的话列表页永远显示 0，且没有任何报错；
+    3. **删相册连照片一起删**：Postgres 外键会拦住「先删父行」（500），
+       漏删则留下永远读不到的孤儿行。
+    """
+    print("== 相册 ==")
+    r = c.post("/api/albums", json={"title": "E2E 匿名"})
+    chk("匿名新建相册 401", r.status_code == 401, r.text[:100])
+
+    r = c.post(
+        "/api/albums",
+        json={"title": ALBUM_TITLE, "description": "回归用", "sort": 7},
+        headers=h,
+    )
+    album = r.json() if r.status_code == 201 else {}
+    album_id = album.get("id")
+    chk("新建相册 201", r.status_code == 201, r.text[:120])
+
+    chk(
+        "空标题 422",
+        c.post("/api/albums", json={"title": ""}, headers=h).status_code == 422,
+    )
+
+    albums = c.get("/api/albums").json()
+    ids = [x["id"] for x in albums]
+    sorts = [x["sort"] for x in albums]
+    chk(
+        "公开列表含新相册且按 sort 升序",
+        album_id in ids and sorts == sorted(sorts),
+        f"{ids} {sorts}",
+    )
+
+    chk("详情 200", c.get(f"/api/albums/{album_id}").status_code == 200)
+    r = c.get("/api/albums/999999")
+    chk("详情不存在 404", r.status_code == 404, r.text[:100])
+    r = c.get("/api/albums/999999/photos")
+    chk("照片列表（相册不存在）404", r.status_code == 404, r.text[:100])
+
+    r = c.put(f"/api/albums/{album_id}", json={"description": "改过"}, headers=h)
+    body = r.json() if r.status_code == 200 else {}
+    chk(
+        "只更新传了的字段",
+        body.get("description") == "改过" and body.get("title") == ALBUM_TITLE,
+        r.text[:120],
+    )
+
+    r = c.post(
+        "/api/albums/photos",
+        json={
+            "album_id": album_id,
+            "url": "https://example.com/e2e-a.png",
+            "orientation": "portrait",
+            "sort": 2,
+        },
+        headers=h,
+    )
+    photo = r.json() if r.status_code == 201 else {}
+    photo_id = photo.get("id")
+    chk(
+        "添加照片 201 且方向按传入值",
+        r.status_code == 201 and photo.get("orientation") == "portrait",
+        r.text[:120],
+    )
+
+    c.post(
+        "/api/albums/photos",
+        json={"album_id": album_id, "url": "https://example.com/e2e-b.png", "sort": 1},
+        headers=h,
+    )
+    r = c.get(f"/api/albums/{album_id}")
+    chk("photo_count 随新增同步", r.json().get("photo_count") == 2, r.text[:120])
+
+    photos = c.get(f"/api/albums/{album_id}/photos").json()
+    orders = [(p["sort"], p["id"]) for p in photos]
+    chk("照片按 sort、id 升序", orders == sorted(orders), str(orders))
+
+    r = c.post(
+        "/api/albums/photos",
+        json={"album_id": 999999, "url": "https://example.com/e2e-x.png"},
+        headers=h,
+    )
+    chk("往不存在的相册加照片 404", r.status_code == 404, r.text[:100])
+
+    r = c.post(
+        "/api/albums/photos",
+        json={
+            "album_id": album_id,
+            "url": "https://example.com/e2e-x.png",
+            "orientation": "square",
+        },
+        headers=h,
+    )
+    chk("非法 orientation 422", r.status_code == 422, r.text[:100])
+
+    r = c.delete(f"/api/albums/photos/{photo_id}", headers=h)
+    after = c.get(f"/api/albums/{album_id}")
+    chk(
+        "删照片 200 且计数回到 1",
+        r.status_code == 200 and after.json().get("photo_count") == 1,
+        f"{r.text[:60]} {after.text[:80]}",
+    )
+
+    chk(
+        "删相册 200",
+        c.delete(f"/api/albums/{album_id}", headers=h).status_code == 200,
+    )
+    chk(
+        "重复删相册 404",
+        c.delete(f"/api/albums/{album_id}", headers=h).status_code == 404,
+    )
+    with Session(engine) as s:
+        left = len(s.exec(select(Photo).where(Photo.album_id == album_id)).all())
+    chk("删相册时照片一起删（无孤儿行）", left == 0, f"残留 {left} 条")
+
+
 def check_upload_guard(c: httpx.Client, h: dict, chk: Checker) -> None:
     """上传接口的「守卫」层：路由在不在、鉴权生效没有、非法输入是否被拒。
 
@@ -866,6 +1004,7 @@ def main(argv: list[str] | None = None) -> int:
             post = check_posts(c, h, cat, chk)
             check_site_config(c, h, chk)
             check_friend_links(c, h, chk)
+            check_albums(c, h, chk)
             check_upload_guard(c, h, chk)
             check_likes(c, h, ha, post, chk)
             check_relations(c, h, cat, tag, post, chk)

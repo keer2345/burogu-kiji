@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter
 
+from app.api.albums import router as albums_router
 from app.api.auth import router as auth_router
 from app.api.categories import router as categories_router
 from app.api.friend_links import router as friend_links_router
@@ -9,10 +10,10 @@ from app.api.posts import router as posts_router
 from app.api.site_config import router as site_config_router
 from app.api.tags import router as tags_router
 from app.api.upload import router as upload_router
-from app.api.albums import router as albums_router
 
-api_router.include_router(albums_router)
-
+# 先建对象再挂子路由：写成 `api_router.include_router(...)` 在赋值之前，
+# 导入阶段就是 NameError，**整个应用起不来**（不是某个接口 404）。
+# 新增模块时把 include 放到下面那组里，别在 import 区插一行就完事。
 api_router = APIRouter()
 
 api_router.include_router(auth_router)
@@ -22,3 +23,4 @@ api_router.include_router(tags_router)
 api_router.include_router(site_config_router)
 api_router.include_router(friend_links_router)
 api_router.include_router(upload_router)
+api_router.include_router(albums_router)

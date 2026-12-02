@@ -1,3 +1,4 @@
+from app.schemas.album import AlbumCreate, AlbumOut, AlbumUpdate, PhotoCreate, PhotoOut
 from app.schemas.auth import (
     CaptchaData,
     CaptchaResponse,
@@ -25,7 +26,6 @@ from app.schemas.site_config import (
     SiteConfigUpdate,
 )
 from app.schemas.tag import TagCreate, TagOut, TagUpdate
-from app.schemas.album import AlbumCreate, AlbumUpdate, AlbumOut, PhotoCreate, PhotoOut
 
 __all__ = [
     "CaptchaData",
