@@ -1,9 +1,12 @@
 from datetime import datetime
-from typing import Optional
-from sqlmodel import SQLModel, Field
+
+from sqlalchemy import DateTime
+from sqlmodel import Field, SQLModel
 
 
 class Message(SQLModel, table=True):
+    """留言板条目（顶层留言 + 回复共用一张表，靠 parent_id 分层）。"""
+
     __tablename__ = "message"
 
     id: int | None = Field(default=None, primary_key=True)
@@ -15,4 +18,7 @@ class Message(SQLModel, table=True):
     ip: str = Field(default="", max_length=45)
     status: str = Field(default="approved", max_length=20, index=True)
     likes: int = Field(default=0)
-    created_at: datetime = Field(default_factory=datetime.now)
+    # 旧库为 timestamp without time zone，显式声明避免 timestamptz 写入报错
+    created_at: datetime = Field(
+        default_factory=datetime.now, sa_type=DateTime(timezone=False)
+    )

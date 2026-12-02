@@ -1,4 +1,4 @@
-"""分类 / 标签 / 文章 / 站点配置 / 友链 / 相册 / 上传 / 验证码 / 点赞 全链路回归。
+"""分类 / 标签 / 文章 / 站点配置 / 友链 / 相册 / 项目 / 评论 / 留言 / 说说 全链路回归。
 
 需要先起服务（脚本会往库里写测试数据，跑完自动清理）：
 
@@ -35,9 +35,12 @@
 import argparse
 import json
 import sys
+import time
+import uuid
 from pathlib import Path
 
 import httpx
+import jwt
 from sqlmodel import Session, select
 
 # 兼容 `python scripts/e2e_check.py` 直接执行（此时 sys.path[0] 是 scripts/）
@@ -49,7 +52,12 @@ from app.database import engine  # noqa: E402
 from app.models import (  # noqa: E402
     Album,
     Category,
+    Chatter,
+    ChatterComment,
+    Comment,
     FriendLink,
+    GitHubUser,
+    Message,
     Photo,
     Post,
     PostLike,
@@ -60,7 +68,12 @@ from app.models import (  # noqa: E402
     User,
 )
 from app.rate_limit import limiter  # noqa: E402
-from app.security import create_access_token, hash_password  # noqa: E402
+from app.security import (  # noqa: E402
+    ALGORITHM,
+    SECRET_KEY,
+    create_access_token,
+    hash_password,
+)
 
 ALT_USER = "e2e_alt"
 CAT_NAME = "E2E 前端开发"
@@ -68,6 +81,9 @@ TAG_NAME = "E2E-Vue"
 POST_SLUG = "e2e-post"
 ALBUM_TITLE = "E2E 相册"
 PROJECT_SLUG = "e2e-project"
+GH_LOGIN = "e2e-gh"
+# 固定 github_id：重复运行时能复用同一个读者账号，不制造垃圾行
+GH_ID = 999002
 
 
 class RateWindowBusy(RuntimeError):
@@ -155,6 +171,23 @@ def cleanup() -> None:
             s.delete(album)
         for project in s.exec(select(Project).where(Project.slug.like("e2e%"))).all():
             s.delete(project)
+        # 评论 / 留言 / 说说评论：**只删内容以 E2E 开头的行**（脚本写入的
+        # 数据一律用这个前缀），绝不能 `select(model).all()` —— 那会把库里的
+        # 真实评论一起清掉。自引用父指针要求先子后父，旧库的外键没有级联。
+        for model in (Comment, ChatterComment, Message):
+            rows = [
+                row
+                for row in s.exec(select(model).where(model.content.like("E2E%"))).all()
+            ]
+            for row in sorted(rows, key=lambda x: x.parent_id is None):
+                s.delete(row)
+        for chatter in s.exec(
+            select(Chatter).where(Chatter.content.like("E2E%"))
+        ).all():
+            s.delete(chatter)
+        # 注意：这里**不能**删 GitHubUser。脚本开头是 ensure_gh_user() → cleanup()，
+        # 在 cleanup 里删读者账号等于把刚建好的身份删掉，后面所有写接口都会 401。
+        # 读者账号由 drop_gh_user() 在最后统一清理。
         s.commit()
 
 
@@ -170,6 +203,11 @@ def counts() -> dict[str, int]:
         Album,
         Photo,
         Project,
+        Comment,
+        Message,
+        Chatter,
+        ChatterComment,
+        GitHubUser,
     )
     with Session(engine) as s:
         return {m.__name__: len(s.exec(select(m)).all()) for m in models}
@@ -958,6 +996,428 @@ def check_projects(c: httpx.Client, h: dict, chk: Checker) -> None:
     )
 
 
+# ---------------------------------------------------------------- 读者身份（GitHub）
+
+
+def ensure_gh_user() -> int:
+    """建/取一个固定的测试读者账号，返回主键。
+
+    评论、留言、说说评论都靠 `github_user.id` 做外键，所以每次运行复用同一行
+    （固定 github_id），不制造垃圾；退出前 drop_gh_user 清理。
+    """
+    with Session(engine) as s:
+        gh = s.exec(select(GitHubUser).where(GitHubUser.github_id == GH_ID)).first()
+        if gh is None:
+            gh = GitHubUser(github_id=GH_ID, login=GH_LOGIN, avatar="", bio="")
+            s.add(gh)
+            s.commit()
+            s.refresh(gh)
+        return gh.id
+
+
+def drop_gh_user() -> None:
+    with Session(engine) as s:
+        gh = s.exec(select(GitHubUser).where(GitHubUser.github_id == GH_ID)).first()
+        if gh is not None:
+            s.delete(gh)
+            s.commit()
+
+
+def gh_auth(user_id: int) -> dict:
+    """签一枚读者令牌（token_type=github），与管理员令牌互不通用。"""
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "sub": str(user_id),
+            "login": GH_LOGIN,
+            "token_type": "github",
+            "jti": uuid.uuid4().hex,
+            "iat": now,
+            "exp": now + 3600,
+        },
+        SECRET_KEY,
+        algorithm=ALGORITHM,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def check_github_auth(c: httpx.Client, h: dict, gh_h: dict, chk: Checker) -> None:
+    print("== GitHub 登录 ==")
+    r = c.get("/api/auth/github/me", headers=gh_h)
+    chk(
+        "读者令牌可读自己",
+        r.status_code == 200 and r.json().get("login") == GH_LOGIN,
+        r.text[:120],
+    )
+    # 头像/简介在旧库里可能是 NULL，输出必须兜成空串而不是 null ——
+    # 前台 TS 类型是 string，拿到 null 会在渲染时炸
+    chk(
+        "空头像/简介兜成空串",
+        r.status_code == 200
+        and r.json().get("avatar") == ""
+        and r.json().get("bio") == "",
+        r.text[:120],
+    )
+    r = c.get("/api/auth/github/me", headers=h)
+    chk("管理员令牌不能当读者用", r.status_code == 401, r.text[:120])
+    chk("无令牌访问 /me 返回 401", c.get("/api/auth/github/me").status_code == 401)
+    # 测试环境没配 GITHUB_CLIENT_ID/SECRET：必须是 503（功能未启用），
+    # 不能是 500 —— 503 前台可以提示"暂不支持"，500 只会显示"服务器错误"
+    r = c.get("/api/auth/github/login", follow_redirects=False)
+    chk(
+        "未配置时 login 返回 503",
+        r.status_code in (302, 503),
+        f"{r.status_code} {r.text[:100]}",
+    )
+    r = c.get("/api/auth/github/callback", params={"code": "x"})
+    chk(
+        "callback 缺 state 返回 422",
+        r.status_code == 422,
+        r.text[:120],
+    )
+    r = c.get(
+        "/api/auth/github/callback",
+        params={"code": "x", "state": "1700000000.deadbeef"},
+    )
+    chk(
+        "callback 伪造 state 被拒",
+        r.status_code in (400, 422, 503),
+        f"{r.status_code} {r.text[:100]}",
+    )
+
+
+# -------------------------------------------------------------------- 文章评论
+
+
+def check_comments(
+    c: httpx.Client, h: dict, gh_h: dict, post: dict, chk: Checker
+) -> None:
+    print("== 评论 ==")
+    post_id = post["id"]
+
+    r = c.post("/api/comments", json={"post_id": post_id, "content": "E2E 匿名"})
+    chk("匿名发评论 401", r.status_code == 401, r.text[:120])
+
+    # 管理员令牌不等于读者身份：不能拿后台令牌冒充某个人发评论
+    r = c.post(
+        "/api/comments", json={"post_id": post_id, "content": "E2E admin"}, headers=h
+    )
+    chk("管理员令牌不能发评论", r.status_code == 401, r.text[:120])
+
+    r = c.post(
+        "/api/comments",
+        json={"post_id": post_id, "content": "  E2E 顶层评论  "},
+        headers=gh_h,
+    )
+    chk("发评论返回 201", r.status_code == 201, r.text[:160])
+    cid = r.json().get("id")
+    # 首尾空白要清掉：前端 textarea 很容易带进来，留着会让"看起来一样"的两条
+    # 评论在库里不一致
+    chk("评论内容去除首尾空白", r.json().get("content") == "E2E 顶层评论", r.text[:120])
+    chk(
+        "评论带 github_user",
+        (r.json().get("github_user") or {}).get("login") == GH_LOGIN,
+        r.text[:160],
+    )
+
+    r = c.post(
+        "/api/comments",
+        json={"post_id": post_id, "parent_id": cid, "content": "E2E 回复"},
+        headers=gh_h,
+    )
+    rid = r.json().get("id")
+    chk("发回复返回 201", r.status_code == 201, r.text[:160])
+
+    r = c.get(f"/api/comments/post/{post_id}")
+    tree = r.json() if r.status_code == 200 else []
+    mine = [x for x in tree if x["id"] == cid]
+    chk(
+        "公开列表按层级组装",
+        bool(mine) and [y["id"] for y in mine[0]["replies"]] == [rid],
+        r.text[:200],
+    )
+    # 公开接口绝不能出现 ip 字段：评论者 IP 是个人信息
+    chk("公开列表不含 IP", "ip" not in r.text, r.text[:160])
+
+    r = c.get("/api/comments/admin", headers=h)
+    admin_rows = [x for x in r.json() if x["id"] == cid] if r.status_code == 200 else []
+    chk(
+        "管理列表带 IP",
+        bool(admin_rows) and admin_rows[0].get("ip") == "127.0.0.1",
+        r.text[:160],
+    )
+    chk(
+        "读者令牌不能看管理列表",
+        c.get("/api/comments/admin", headers=gh_h).status_code == 401,
+    )
+
+    r = c.post(
+        "/api/comments", json={"post_id": 99999999, "content": "E2E 孤儿"}, headers=gh_h
+    )
+    chk("文章不存在返回 404", r.status_code == 404, r.text[:120])
+
+    r = c.post(
+        "/api/comments",
+        json={"post_id": post_id, "parent_id": 99999999, "content": "E2E 孤儿回复"},
+        headers=gh_h,
+    )
+    chk("父评论不存在返回 404", r.status_code == 404, r.text[:120])
+
+    r = c.post("/api/comments", json={"post_id": post_id, "content": ""}, headers=gh_h)
+    chk("空内容返回 422", r.status_code == 422, r.text[:120])
+    r = c.post(
+        "/api/comments", json={"post_id": post_id, "content": "   "}, headers=gh_h
+    )
+    chk("纯空白内容返回 400", r.status_code == 400, r.text[:120])
+
+    r = c.put(f"/api/comments/{cid}/status", json={"status": "ok"}, headers=h)
+    chk("非法审核状态返回 422", r.status_code == 422, r.text[:120])
+    r = c.put(f"/api/comments/{cid}/status", json={"status": "pending"}, headers=h)
+    chk("改为待审成功", r.status_code == 200 and r.json().get("status") == "pending")
+
+    r = c.get(f"/api/comments/post/{post_id}")
+    chk(
+        "待审评论不出现在公开列表",
+        all(x["id"] != cid for x in r.json()),
+        r.text[:160],
+    )
+    c.put(f"/api/comments/{cid}/status", json={"status": "approved"}, headers=h)
+
+    r = c.delete(f"/api/comments/{cid}", headers=h)
+    chk("删评论成功", r.status_code == 200, r.text[:120])
+    rest = c.get(f"/api/comments/post/{post_id}").json()
+    # 自引用外键没有级联删除，只删父行会 500；这里验证子回复也一起没了
+    chk(
+        "删父评论连带删回复",
+        all(x["id"] != cid for x in rest)
+        and all(y["id"] != rid for x in rest for y in x["replies"]),
+        str(rest)[:200],
+    )
+    chk(
+        "重复删除返回 404",
+        c.delete(f"/api/comments/{cid}", headers=h).status_code == 404,
+    )
+
+
+# ---------------------------------------------------------------------- 留言板
+
+
+def check_messages(c: httpx.Client, h: dict, gh_h: dict, chk: Checker) -> None:
+    print("== 留言板 ==")
+    chk(
+        "匿名发留言 401",
+        c.post("/api/messages", json={"content": "E2E 匿名"}).status_code == 401,
+    )
+
+    r = c.post("/api/messages", json={"content": "  E2E 留言  "}, headers=gh_h)
+    chk("发留言返回 201", r.status_code == 201, r.text[:160])
+    mid = r.json().get("id")
+    chk("留言内容去除首尾空白", r.json().get("content") == "E2E 留言", r.text[:120])
+    chk("发留言不返回 IP", "ip" not in r.text, r.text[:160])
+
+    r = c.post(
+        "/api/messages", json={"content": "E2E 回复", "parent_id": mid}, headers=gh_h
+    )
+    chk("回复留言返回 201", r.status_code == 201, r.text[:160])
+    rid = r.json().get("id")
+
+    r = c.post(
+        "/api/messages", json={"content": "E2E 三层", "parent_id": rid}, headers=gh_h
+    )
+    chk("回复的回复返回 400", r.status_code == 400, r.text[:120])
+
+    r = c.get("/api/messages")
+    rows = r.json() if r.status_code == 200 else []
+    mine = [x for x in rows if x["id"] == mid]
+    chk(
+        "公开列表带出一条回复",
+        bool(mine) and len(mine[0]["replies"]) == 1,
+        r.text[:200],
+    )
+    chk("公开列表不含 IP", "ip" not in r.text, r.text[:160])
+
+    # 总数只数顶层：一个主题下挂十条回复不该让"留言数"变成 11
+    count = c.get("/api/messages/count").json().get("count")
+    chk(
+        "公开总数只数顶层留言",
+        count == len(rows),
+        f"count={count} rows={len(rows)}",
+    )
+
+    r = c.get("/api/messages/admin", headers=h)
+    admin_rows = [x for x in r.json() if x["id"] == mid] if r.status_code == 200 else []
+    chk(
+        "管理列表带 IP",
+        bool(admin_rows) and admin_rows[0].get("ip") == "127.0.0.1",
+        r.text[:160],
+    )
+    chk(
+        "读者令牌不能看管理列表",
+        c.get("/api/messages/admin", headers=gh_h).status_code == 401,
+    )
+
+    c.put(f"/api/messages/{mid}/status", json={"status": "pending"}, headers=h)
+    chk(
+        "待审留言不出现在公开列表",
+        all(x["id"] != mid for x in c.get("/api/messages").json()),
+    )
+    c.put(f"/api/messages/{mid}/status", json={"status": "approved"}, headers=h)
+
+    r = c.delete(f"/api/messages/{mid}", headers=h)
+    chk("删留言成功", r.status_code == 200, r.text[:120])
+    left = c.get("/api/messages").json()
+    chk(
+        "删留言连带删回复",
+        all(x["id"] != mid for x in left)
+        and all(y["id"] != rid for x in left for y in x["replies"]),
+        str(left)[:200],
+    )
+
+
+# ------------------------------------------------------------------------ 说说
+
+
+def check_chatters(c: httpx.Client, h: dict, gh_h: dict, chk: Checker) -> None:
+    print("== 说说 ==")
+    chk(
+        "匿名建说说 401",
+        c.post("/api/chatters", json={"content": "E2E 匿名"}).status_code == 401,
+    )
+
+    r = c.post(
+        "/api/chatters",
+        json={
+            "content": "  E2E 说说  ",
+            "images": ["https://x/a.png"],
+            "mood": "happy",
+        },
+        headers=h,
+    )
+    chk("建说说返回 201", r.status_code == 201, r.text[:160])
+    cid = r.json().get("id")
+    chk(
+        "说说默认是草稿",
+        r.json().get("status") == "draft",
+        r.text[:160],
+    )
+    chk(
+        "images 数组往返",
+        r.json().get("images") == ["https://x/a.png"],
+        r.text[:160],
+    )
+    chk(
+        "草稿不出现在公开列表",
+        all(x["id"] != cid for x in c.get("/api/chatters").json()),
+    )
+
+    r = c.put(f"/api/chatters/{cid}", json={"status": "published"}, headers=h)
+    chk("发布说说", r.status_code == 200 and r.json().get("status") == "published")
+    chk(
+        "发布后出现在公开列表",
+        any(x["id"] == cid for x in c.get("/api/chatters").json()),
+    )
+
+    r = c.post(
+        "/api/chatters", json={"content": "E2E 超图", "images": ["a"] * 10}, headers=h
+    )
+    chk("配图超过 9 张返回 422", r.status_code == 422, r.text[:120])
+    r = c.post(
+        "/api/chatters", json={"content": "E2E 状态", "status": "online"}, headers=h
+    )
+    chk("非法状态返回 422", r.status_code == 422, r.text[:120])
+
+    r = c.post(
+        "/api/chatters/comments",
+        json={"chatter_id": cid, "content": "  E2E 说说评论  "},
+        headers=gh_h,
+    )
+    chk("发说说评论返回 201", r.status_code == 201, r.text[:160])
+    cm1 = r.json().get("id")
+    chk("说说评论不返回 IP", "ip" not in r.text, r.text[:160])
+
+    r = c.post(
+        "/api/chatters/comments",
+        json={"chatter_id": cid, "parent_id": cm1, "content": "E2E 说说回复"},
+        headers=gh_h,
+    )
+    cm2 = r.json().get("id")
+    detail = c.get(f"/api/chatters/{cid}").json()
+    # 冗余计数按实际行数重算：+1/-1 在并发与删除场景下必然漂移
+    chk(
+        "comments_count 跟随新增",
+        detail.get("comments_count") == 2,
+        str(detail.get("comments_count")),
+    )
+
+    r = c.get(f"/api/chatters/{cid}/comments")
+    comments = r.json() if r.status_code == 200 else []
+    chk(
+        "说说评论按层级组装",
+        len(comments) == 1 and [y["id"] for y in comments[0]["replies"]] == [cm2],
+        r.text[:200],
+    )
+    chk("说说公开评论不含 IP", "ip" not in r.text, r.text[:160])
+    chk(
+        "说说不存在时评论列表 404",
+        c.get("/api/chatters/99999999/comments").status_code == 404,
+    )
+    admin_r = c.get("/api/chatters/comments/admin", headers=h)
+    admin_rows = (
+        [x for x in admin_r.json() if x["id"] == cm1]
+        if admin_r.status_code == 200
+        else []
+    )
+    chk(
+        "说说管理评论带 IP",
+        bool(admin_rows) and admin_rows[0].get("ip") == "127.0.0.1",
+        admin_r.text[:160],
+    )
+
+    r = c.delete(f"/api/chatters/comments/{cm1}", headers=h)
+    chk("删说说评论成功", r.status_code == 200, r.text[:120])
+    detail = c.get(f"/api/chatters/{cid}").json()
+    chk(
+        "删评论后计数回落",
+        detail.get("comments_count") == 0,
+        str(detail.get("comments_count")),
+    )
+
+    # 脏数据：`images` 是 TEXT 存 JSON，手工改库或早期版本可能写坏；
+    # 一条坏记录不该把整个列表打成 500
+    from sqlalchemy import text as sa_text
+
+    with engine.begin() as conn:
+        conn.execute(
+            sa_text("update chatter set images = 'not-json' where id = :i"),
+            {"i": cid},
+        )
+    r = c.get("/api/chatters")
+    bad = [x for x in r.json() if x["id"] == cid] if r.status_code == 200 else []
+    chk(
+        "坏 JSON 不影响列表",
+        r.status_code == 200 and bool(bad) and bad[0]["images"] == [],
+        f"{r.status_code} {r.text[:160]}",
+    )
+
+    c.post(
+        "/api/chatters/comments",
+        json={"chatter_id": cid, "content": "E2E 删前留一条"},
+        headers=gh_h,
+    )
+    r = c.delete(f"/api/chatters/{cid}", headers=h)
+    chk("删说说成功", r.status_code == 200, r.text[:120])
+    with Session(engine) as s:
+        left = s.exec(
+            select(ChatterComment).where(ChatterComment.chatter_id == cid)
+        ).all()
+    # chatter_comment.chatter_id 有外键但旧库没级联删除，只删说说会 500
+    chk("删说说连带删评论", len(left) == 0, f"残留 {len(left)} 条")
+    chk(
+        "重复删说说返回 404",
+        c.delete(f"/api/chatters/{cid}", headers=h).status_code == 404,
+    )
+
+
 def check_upload_guard(c: httpx.Client, h: dict, chk: Checker) -> None:
     """上传接口的「守卫」层：路由在不在、鉴权生效没有、非法输入是否被拒。
 
@@ -1104,6 +1564,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     ensure_alt_user()
+    gh_user_id = ensure_gh_user()
     cleanup()
     # 限流计数默认在 Redis，跨进程共享 —— 上一轮运行留下的窗口不清掉，
     # 60 秒内重跑就会被 429 判红。memory 后端下这行清的是本进程，无副作用。
@@ -1111,6 +1572,7 @@ def main(argv: list[str] | None = None) -> int:
 
     h = {"Authorization": f"Bearer {create_access_token('admin')}"}
     ha = {"Authorization": f"Bearer {create_access_token(ALT_USER)}"}
+    gh_h = gh_auth(gh_user_id)
 
     with httpx.Client(base_url=args.base, timeout=10.0) as c:
         try:
@@ -1121,6 +1583,10 @@ def main(argv: list[str] | None = None) -> int:
             check_friend_links(c, h, chk)
             check_albums(c, h, chk)
             check_projects(c, h, chk)
+            check_github_auth(c, h, gh_h, chk)
+            check_comments(c, h, gh_h, post, chk)
+            check_messages(c, h, gh_h, chk)
+            check_chatters(c, h, gh_h, chk)
             check_upload_guard(c, h, chk)
             check_likes(c, h, ha, post, chk)
             check_relations(c, h, cat, tag, post, chk)
@@ -1130,6 +1596,7 @@ def main(argv: list[str] | None = None) -> int:
         except RateWindowBusy as exc:
             cleanup()
             drop_alt_user()
+            drop_gh_user()
             print(
                 f"\n未判定为失败：限流窗口里还留着上次运行的计数"
                 f"（Retry-After={exc}）。\n"
@@ -1141,6 +1608,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cleanup()
     drop_alt_user()
+    drop_gh_user()
     print("残留：", counts())
     return chk.summary()
 

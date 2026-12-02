@@ -73,9 +73,25 @@ CAPTCHA_LENGTH = int(os.getenv("CAPTCHA_LENGTH", "4"))
 # 放配置里便于压测时临时放宽，不需要改代码。
 CAPTCHA_RATE_LIMIT_PER_MINUTE = int(os.getenv("CAPTCHA_RATE_LIMIT_PER_MINUTE", "5"))
 
-# GitHub OAuth
-GITHUB_CLIENT_ID = os.environ.get("GITHUB_CLIENT_ID", "")
-GITHUB_CLIENT_SECRET = os.environ.get("GITHUB_CLIENT_SECRET", "")
+# GitHub OAuth（站点读者的「第三方登录」，与后台管理员账号体系互不相干）
+#
+# 同 OSS：缺配置时只有 GitHub 登录相关接口返回 503，不能让整个应用起不来。
+GITHUB_CLIENT_ID = os.getenv("GITHUB_CLIENT_ID", "").strip()
+GITHUB_CLIENT_SECRET = os.getenv("GITHUB_CLIENT_SECRET", "").strip()
+GITHUB_OAUTH_CONFIGURED = bool(GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET)
+
+# 登录成功后跳回的前端地址（前台博客，不在本仓库）。必须与 GitHub OAuth App
+# 里登记的回调同源，否则浏览器会带着 token 跳到别处。
+FRONTEND_ORIGIN = os.getenv("FRONTEND_ORIGIN", "https://boke.hiromu.top").rstrip("/")
+
+# GitHub 登录令牌的有效期。读者身份不需要像管理员那样频繁重登，
+# 但也不该永久有效；7 天与刷新令牌口径一致。
+GITHUB_TOKEN_EXPIRE_DAYS = int(os.getenv("GITHUB_TOKEN_EXPIRE_DAYS", "7"))
+
+# OAuth state 的有效期。state 用「时间戳 + HMAC」自签，不落库：
+# 一次性存储（Redis）在多 worker 下要靠共享实例，而本项目默认单 worker，
+# 自签方案既不需要额外依赖，多 worker 也天然一致。
+GITHUB_OAUTH_STATE_TTL_SECONDS = int(os.getenv("GITHUB_OAUTH_STATE_TTL_SECONDS", "600"))
 
 # 阿里云 OSS（图片上传）
 #

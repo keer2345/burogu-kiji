@@ -14,11 +14,30 @@ from app.schemas.auth import (
     UserInfo,
 )
 from app.schemas.category import CategoryCreate, CategoryOut, CategoryUpdate
+from app.schemas.chatter import (
+    ChatterCommentAdminOut,
+    ChatterCommentCreate,
+    ChatterCommentOut,
+    ChatterCreate,
+    ChatterOut,
+    ChatterUpdate,
+)
+from app.schemas.comment import (
+    CommentAdminOut,
+    CommentAdminUpdate,
+    CommentCreate,
+    CommentOut,
+    MessageAdminOut,
+    MessageAdminUpdate,
+    MessageCreate,
+    MessageOut,
+)
 from app.schemas.friend_link import (
     FriendLinkCreate,
     FriendLinkOut,
     FriendLinkUpdate,
 )
+from app.schemas.github_user import GitHubUserOut
 from app.schemas.post import PostCreate, PostDetail, PostOut, PostUpdate
 from app.schemas.project import ProjectCreate, ProjectOut, ProjectUpdate
 from app.schemas.site_config import (
@@ -27,21 +46,6 @@ from app.schemas.site_config import (
     SiteConfigUpdate,
 )
 from app.schemas.tag import TagCreate, TagOut, TagUpdate
-from app.schemas.comment import (
-    CommentCreate,
-    CommentOut,
-    CommentAdminUpdate,
-    MessageCreate,
-    MessageOut,
-    MessageAdminUpdate,
-)
-from app.schemas.chatter import (
-    ChatterCreate,
-    ChatterUpdate,
-    ChatterOut,
-    ChatterCommentCreate,
-    ChatterCommentOut,
-)
 
 __all__ = [
     "CaptchaData",
@@ -82,13 +86,17 @@ __all__ = [
     "ProjectOut",
     "CommentCreate",
     "CommentOut",
+    "CommentAdminOut",
     "CommentAdminUpdate",
     "MessageCreate",
     "MessageOut",
+    "MessageAdminOut",
     "MessageAdminUpdate",
     "ChatterCreate",
     "ChatterUpdate",
     "ChatterOut",
     "ChatterCommentCreate",
     "ChatterCommentOut",
+    "ChatterCommentAdminOut",
+    "GitHubUserOut",
 ]

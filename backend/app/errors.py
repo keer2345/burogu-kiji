@@ -70,10 +70,34 @@ FIELD_TYPE_TEXT: dict[str, str] = {
     "bool_parsing": "应为布尔值",
     "list_type": "应为列表",
     "dict_type": "应为对象",
+    # 容器类（list / str 以外）的长度越界走这两个 type
+    "too_short": "条数过少",
+    "too_long": "条数过多",
     "literal_error": "取值不在允许范围内",
     "enum": "取值不在允许范围内",
     "json_invalid": "不是合法的 JSON",
 }
+
+# 长度类错误的 ctx 里带着具体阈值，可以拼出「最多 2000 个字符」这种
+# 能直接改的提示；没有 ctx 时才退回上面的笼统文案。
+_LENGTH_HINTS = {
+    "string_too_long": ("max_length", "最多 {n} 个字符"),
+    "string_too_short": ("min_length", "至少 {n} 个字符"),
+    "too_long": ("max_length", "最多 {n} 项"),
+    "too_short": ("min_length", "至少 {n} 项"),
+}
+
+
+def _field_message(err_type: str, ctx: Any, raw: str) -> str:
+    """单条校验错误 → 中文文案。阈值可得时给出具体数字。"""
+    hint = _LENGTH_HINTS.get(err_type)
+    if hint and isinstance(ctx, dict):
+        key, template = hint
+        limit = ctx.get(key)
+        if isinstance(limit, int):
+            return template.format(n=limit)
+    return FIELD_TYPE_TEXT.get(err_type, raw)
+
 
 # loc 里这些是「值从哪来」的来源标记，不是字段名，展示时要剥掉
 _LOC_PREFIXES = {"body", "query", "path", "header", "cookie"}
@@ -157,7 +181,7 @@ def _validation_items(exc: RequestValidationError) -> list[dict[str, Any]]:
         items.append(
             {
                 "field": field,
-                "message": FIELD_TYPE_TEXT.get(err_type, raw),
+                "message": _field_message(err_type, err.get("ctx"), raw),
                 "type": err_type,
             }
         )
