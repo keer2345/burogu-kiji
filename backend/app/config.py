@@ -42,6 +42,16 @@ def _env_flag(name: str, default: bool) -> bool:
 
 # 限流开关。压测或本地调试时可以 RATE_LIMIT_ENABLED=false 关掉。
 RATE_LIMIT_ENABLED = _env_flag("RATE_LIMIT_ENABLED", True)
+# 限流计数存哪：
+# - redis（默认）：多进程/多机共用一份额度，这是线上唯一正确的选择；
+# - memory：进程内计数，额度会被 worker 数放大（见 app/rate_limit.py 的实测），
+#   只留给「没有 Redis 的 CI / 离线自检」用。
+# 拼错时直接抛错而不是悄悄退回 memory —— 静默失效比起不来更难查。
+RATE_LIMIT_BACKEND = os.getenv("RATE_LIMIT_BACKEND", "redis").strip().lower()
+if RATE_LIMIT_BACKEND not in {"redis", "memory"}:
+    raise ValueError(
+        f"RATE_LIMIT_BACKEND 只能是 redis 或 memory，当前是 {RATE_LIMIT_BACKEND!r}"
+    )
 # 是否信任反向代理传来的 X-Forwarded-For。
 # 只有确实部署在 Nginx 等代理后面时才开启：否则客户端可以伪造该头绕过限流。
 RATE_LIMIT_TRUST_PROXY = _env_flag("RATE_LIMIT_TRUST_PROXY", False)

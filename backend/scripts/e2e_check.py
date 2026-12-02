@@ -24,9 +24,10 @@
    验证码开启且不带 captchaId 时是 400（「请输入验证码」），关闭验证码时
    密码错是 401，连错多次是 429。硬编码成某一个码会在换环境时误报失败。
 
-限流计数保存在服务进程内存里（`app/rate_limit.py` 的 `limiter`），因此
-**60 秒内对同一个服务重复执行**，点赞段一开始就会 429。这种情况脚本会以
-退出码 3 说明「窗口未过期」并提示重启服务，不会把它算成断言失败 ——
+限流计数默认存在 Redis（`app/rate_limit.py`），各进程共享，所以开头会先
+`limiter.clear()` 清一遍 `burogu:rl:*`，跑完也不留窗口。若服务用的是
+`RATE_LIMIT_BACKEND=memory`（计数只在该进程里），清不掉残留窗口，点赞段仍可能
+一开始就 429 —— 这种情况脚本以退出码 3 说明「窗口未过期」，不算断言失败，
 否则同一份代码会因为「跑得太勤」而红。（验证码段不受影响：它只要求
 「打出过一次带 Retry-After 的 429」，窗口被占着时第 1 次就满足。）
 """
@@ -54,6 +55,7 @@ from app.models import (  # noqa: E402
     Tag,
     User,
 )
+from app.rate_limit import limiter  # noqa: E402
 from app.security import create_access_token, hash_password  # noqa: E402
 
 ALT_USER = "e2e_alt"
@@ -65,9 +67,11 @@ POST_SLUG = "e2e-post"
 class RateWindowBusy(RuntimeError):
     """点赞限流窗口里还留着上一次运行的计数。
 
-    这不是代码回归：`limiter` 是进程内存里的固定窗口，60 秒内重跑同一次服务
-    必然从一开始就 429。单独抛出来，让 main 给出「重启服务或等一会儿」的
-    提示并以退出码 3 结束，而不是刷一屏 FAIL。
+    这不是代码回归：限流计数是固定窗口，60 秒内重跑同一次服务必然从一开始
+    就 429。脚本开头本来会 `limiter.clear()` 清一遍（Redis 后端下各进程共享，
+    清了就干净），但若服务用的是 memory 后端、或连的不是同一套 Redis，
+    这里仍可能撞上残留窗口 —— 此时抛出来让 main 给出提示并以退出码 3 结束，
+    而不是刷一屏 FAIL。
     """
 
 
@@ -801,6 +805,9 @@ def main(argv: list[str] | None = None) -> int:
 
     ensure_alt_user()
     cleanup()
+    # 限流计数默认在 Redis，跨进程共享 —— 上一轮运行留下的窗口不清掉，
+    # 60 秒内重跑就会被 429 判红。memory 后端下这行清的是本进程，无副作用。
+    limiter.clear()
 
     h = {"Authorization": f"Bearer {create_access_token('admin')}"}
     ha = {"Authorization": f"Bearer {create_access_token(ALT_USER)}"}
@@ -823,8 +830,9 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"\n未判定为失败：限流窗口里还留着上次运行的计数"
                 f"（Retry-After={exc}）。\n"
-                "验证码 / 点赞的按 IP 限流都可能是它；计数在服务进程内存中，"
-                "60 秒内重复执行会触发，重启服务或等窗口过期后重跑即可。"
+                "脚本开头已 `limiter.clear()` 清过 Redis 里的计数，仍撞上说明"
+                "服务用的是 memory 后端（计数在被测进程里，清不到），"
+                "等窗口过期或重启服务后重跑即可。"
             )
             return 3
 

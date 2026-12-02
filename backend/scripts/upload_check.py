@@ -29,6 +29,7 @@ if str(_BACKEND_DIR) not in sys.path:
 
 from app.config import OSS_CUSTOM_DOMAIN, OSS_PREFIX  # noqa: E402
 from app.main import app  # noqa: E402
+from app.rate_limit import limiter  # noqa: E402
 from app.security import create_access_token  # noqa: E402
 from app.services import upload_service  # noqa: E402
 
@@ -247,6 +248,9 @@ def main() -> int:
                 )
 
             print("== 限流（20 次/分钟/账号，成功不清零）==")
+            # 计数在 Redis 里跨进程残留：不清掉的话，60 秒内重跑本脚本会一上来
+            # 就 429，「429 之前确有成功响应」必然失败。
+            limiter.clear()
             codes: list[int] = []
             for _ in range(30):
                 r = c.post(

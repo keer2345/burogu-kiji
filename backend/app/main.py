@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.admin_static import AdminStaticFiles
 from app.api import api_router
-from app.cache import close_redis, redis_status
+from app.cache import close_async_redis, close_redis, redis_status
 from app.config import CORS_ORIGINS
 from app.database import init_db
 from app.rate_limit import AuthRateLimitMiddleware
@@ -47,6 +47,8 @@ async def lifespan(app: FastAPI):
     # 不用等用户点登录才 503。
     print(f"--- Redis：{redis_status()} ---")
     yield
+    # 限流中间件用的是异步客户端，和同步连接池分开关（异步池只能在事件循环里关）
+    await close_async_redis()
     close_redis()
     print("---Burogu Kiji End ... ---")
 
