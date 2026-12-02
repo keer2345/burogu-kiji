@@ -1,4 +1,14 @@
 from app.schemas.album import AlbumCreate, AlbumOut, AlbumUpdate, PhotoCreate, PhotoOut
+from app.schemas.bookmark import (
+    BookmarkCategoryCreate,
+    BookmarkCategoryUpdate,
+    BookmarkCategoryOut,
+    BookmarkSiteCreate,
+    BookmarkSiteUpdate,
+    BookmarkSiteOut,
+    BookmarkFull,
+)
+
 from app.schemas.auth import (
     CaptchaData,
     CaptchaResponse,
@@ -99,4 +109,11 @@ __all__ = [
     "ChatterCommentOut",
     "ChatterCommentAdminOut",
     "GitHubUserOut",
+    "BookmarkCategoryCreate",
+    "BookmarkCategoryUpdate",
+    "BookmarkCategoryOut",
+    "BookmarkSiteCreate",
+    "BookmarkSiteUpdate",
+    "BookmarkSiteOut",
+    "BookmarkFull",
 ]

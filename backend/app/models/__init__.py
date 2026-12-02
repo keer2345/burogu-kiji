@@ -8,6 +8,8 @@ from app.models.post import Category, Post, PostLike, PostTag, Tag
 from app.models.project import Project
 from app.models.site_config import SiteConfig
 from app.models.user import User
+from app.models.bookmark import BookmarkCategory, BookmarkSite
+from app.models.visitor import Visitor
 
 __all__ = [
     "User",
@@ -27,4 +29,7 @@ __all__ = [
     "Message",
     "Chatter",
     "ChatterComment",
+    "BookmarkCategory",
+    "BookmarkSite",
+    "Visitor",
 ]

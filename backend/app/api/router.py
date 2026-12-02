@@ -15,6 +15,10 @@ from app.api.projects import router as projects_router
 from app.api.site_config import router as site_config_router
 from app.api.tags import router as tags_router
 from app.api.upload import router as upload_router
+from app.api.bookmarks import router as bookmarks_router
+from app.api.visitors import router as visitors_router
+from app.api.dashboard import router as dashboard_router
+
 
 # 先建对象再挂子路由：写成 `api_router.include_router(...)` 在赋值之前，
 # 导入阶段就是 NameError，**整个应用起不来**（不是某个接口 404）。
@@ -36,3 +40,7 @@ api_router.include_router(projects_router)
 api_router.include_router(comments_router)
 api_router.include_router(messages_router)
 api_router.include_router(chatters_router)
+
+api_router.include_router(bookmarks_router)
+api_router.include_router(visitors_router)
+api_router.include_router(dashboard_router)
