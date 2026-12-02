@@ -33,6 +33,7 @@
 """
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -53,6 +54,7 @@ from app.models import (  # noqa: E402
     Post,
     PostLike,
     PostTag,
+    Project,
     SiteConfig,
     Tag,
     User,
@@ -65,6 +67,7 @@ CAT_NAME = "E2E 前端开发"
 TAG_NAME = "E2E-Vue"
 POST_SLUG = "e2e-post"
 ALBUM_TITLE = "E2E 相册"
+PROJECT_SLUG = "e2e-project"
 
 
 class RateWindowBusy(RuntimeError):
@@ -150,6 +153,8 @@ def cleanup() -> None:
             for photo in s.exec(select(Photo).where(Photo.album_id == album.id)).all():
                 s.delete(photo)
             s.delete(album)
+        for project in s.exec(select(Project).where(Project.slug.like("e2e%"))).all():
+            s.delete(project)
         s.commit()
 
 
@@ -164,6 +169,7 @@ def counts() -> dict[str, int]:
         FriendLink,
         Album,
         Photo,
+        Project,
     )
     with Session(engine) as s:
         return {m.__name__: len(s.exec(select(m)).all()) for m in models}
@@ -843,6 +849,115 @@ def check_albums(c: httpx.Client, h: dict, chk: Checker) -> None:
     chk("删相册时照片一起删（无孤儿行）", left == 0, f"残留 {left} 条")
 
 
+def check_projects(c: httpx.Client, h: dict, chk: Checker) -> None:
+    """项目展示。三件事值得钉住：
+
+    1. **tech_stack 往返**：库里是 TEXT（JSON 字符串），接口给的是数组。
+       转换漏了的话前端会拿到 `'["Vue"]'`，页面上直接显示一串带引号的文本，
+       而接口状态码、列表长度全都正常；
+    2. **slug 判重是 409 而不是 500**：只靠数据库唯一索引的话，重复创建
+       抛 IntegrityError，前端只能看到「服务器错误」；
+    3. **局部更新**：只传 description 时 name/slug 不能被清空 —— 这些列
+       NOT NULL，写 None 会 500。
+    """
+    print("== 项目 ==")
+    r = c.post("/api/projects", json={"name": "E2E 匿名", "slug": "e2e-anon"})
+    chk("匿名新建项目 401", r.status_code == 401, r.text[:100])
+
+    r = c.post(
+        "/api/projects",
+        json={
+            "name": "E2E 项目",
+            "slug": "E2E-Project",
+            "description": "回归用",
+            "tech_stack": ["Vue", "微信小程序"],
+            "status": "active",
+            "sort": 3,
+        },
+        headers=h,
+    )
+    project = r.json() if r.status_code == 201 else {}
+    project_id = project.get("id")
+    chk(
+        "新建项目 201 且 slug 统一小写",
+        r.status_code == 201 and project.get("slug") == PROJECT_SLUG,
+        r.text[:120],
+    )
+    chk(
+        "tech_stack 原样返回数组（中文不被转义）",
+        project.get("tech_stack") == ["Vue", "微信小程序"],
+        str(project.get("tech_stack")),
+    )
+
+    with Session(engine) as s:
+        row = s.exec(select(Project).where(Project.slug == PROJECT_SLUG)).first()
+        stored = row.tech_stack if row else None
+    chk(
+        "库里存的是 JSON 文本而非数组",
+        isinstance(stored, str) and json.loads(stored) == ["Vue", "微信小程序"],
+        repr(stored)[:120],
+    )
+
+    r = c.post(
+        "/api/projects",
+        json={"name": "E2E 重复", "slug": PROJECT_SLUG.upper()},
+        headers=h,
+    )
+    chk("slug 重复（大小写不敏感）409", r.status_code == 409, r.text[:120])
+
+    r = c.post("/api/projects", json={"name": "", "slug": "e2e-empty"}, headers=h)
+    chk("空名称 422", r.status_code == 422, r.text[:120])
+
+    r = c.post(
+        "/api/projects",
+        json={"name": "E2E 状态", "slug": "e2e-status", "status": "actived"},
+        headers=h,
+    )
+    chk("非法 status 422", r.status_code == 422, r.text[:120])
+
+    r = c.get(f"/api/projects/{PROJECT_SLUG}")
+    chk("详情（按 slug）200", r.status_code == 200, r.text[:100])
+    chk(
+        "详情不存在 404",
+        c.get("/api/projects/e2e-not-exist").status_code == 404,
+    )
+
+    projects = c.get("/api/projects").json()
+    sorts = [p["sort"] for p in projects]
+    chk(
+        "公开列表按 sort 升序",
+        any(p["id"] == project_id for p in projects) and sorts == sorted(sorts),
+        str(sorts),
+    )
+
+    r = c.put(f"/api/projects/{project_id}", json={"description": "改过"}, headers=h)
+    body = r.json() if r.status_code == 200 else {}
+    chk(
+        "局部更新不动 name/slug/tech_stack",
+        body.get("description") == "改过"
+        and body.get("name") == "E2E 项目"
+        and body.get("tech_stack") == ["Vue", "微信小程序"],
+        r.text[:160],
+    )
+
+    r = c.put(f"/api/projects/{project_id}", json={"tech_stack": []}, headers=h)
+    chk("tech_stack 可清空为 []", r.json().get("tech_stack") == [], r.text[:120])
+
+    chk(
+        "更新不存在的项目 404",
+        c.put("/api/projects/999999", json={"sort": 1}, headers=h).status_code == 404,
+    )
+
+    chk(
+        "删除 200",
+        c.delete(f"/api/projects/{project_id}", headers=h).status_code == 200,
+    )
+    chk(
+        "重复删除 404",
+        c.delete(f"/api/projects/{project_id}", headers=h).status_code == 404,
+    )
+
+
 def check_upload_guard(c: httpx.Client, h: dict, chk: Checker) -> None:
     """上传接口的「守卫」层：路由在不在、鉴权生效没有、非法输入是否被拒。
 
@@ -1005,6 +1120,7 @@ def main(argv: list[str] | None = None) -> int:
             check_site_config(c, h, chk)
             check_friend_links(c, h, chk)
             check_albums(c, h, chk)
+            check_projects(c, h, chk)
             check_upload_guard(c, h, chk)
             check_likes(c, h, ha, post, chk)
             check_relations(c, h, cat, tag, post, chk)

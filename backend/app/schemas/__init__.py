@@ -20,13 +20,13 @@ from app.schemas.friend_link import (
     FriendLinkUpdate,
 )
 from app.schemas.post import PostCreate, PostDetail, PostOut, PostUpdate
+from app.schemas.project import ProjectCreate, ProjectOut, ProjectUpdate
 from app.schemas.site_config import (
     SiteConfigCreate,
     SiteConfigOut,
     SiteConfigUpdate,
 )
 from app.schemas.tag import TagCreate, TagOut, TagUpdate
-from app.schemas.project import ProjectCreate, ProjectUpdate, ProjectOut
 
 __all__ = [
     "CaptchaData",
