@@ -5,12 +5,22 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi[standard-no-fastapi-cloud-cli]>=0.165.0",
+    # 不要用 fastapi[standard]：那个 extra 会把 uvicorn 与 fastapi-cli 一并拉进来。
+    # 两者各自缺的东西（httpx / python-multipart）在下面显式声明，运行时见 granian。
+    "fastapi>=0.165.0",
+    # ASGI 服务器。底层是 Rust（hyper），启停与吞吐都比 uvicorn 明显好；
+    # [reload] 额外带 watchfiles，开发时的热重载要用。
+    "granian[reload]>=2.8.9",
+    # httpx：TestClient（scripts/upload_check.py）与 scripts/e2e_check.py 都用它
+    "httpx>=0.29.0",
     "oss2>=2.19.1",
     "pillow>=13.0.0",
     "psycopg[binary]>=3.3.9",
     "pwdlib[argon2,bcrypt]",
     "pyjwt",
+    # File()/UploadFile 解析 multipart 表单必须用它，缺了上传接口会在启动时抛错
+    "python-dotenv>=1.2.4",
+    "python-multipart>=0.0.34",
     "redis[hiredis]>=8.2.0",
     "sqlmodel>=0.0.50",
 ]

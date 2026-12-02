@@ -3,7 +3,7 @@
 需要先起服务（脚本会往库里写测试数据，跑完自动清理）：
 
     # 终端 A
-    uv run uvicorn app.main:app --host 127.0.0.1 --port 8010
+    uv run granian --interface asgi --host 127.0.0.1 --port 8010 app.main:app
 
     # 终端 B
     uv run python -m scripts.e2e_check
@@ -794,7 +794,8 @@ def main(argv: list[str] | None = None) -> int:
         reachable = False
     if not reachable:
         print(
-            f"服务不可用：{args.base}（先跑 uv run uvicorn app.main:app --port 8010）"
+            f"服务不可用：{args.base}"
+            "（先跑 uv run granian --interface asgi --port 8010 app.main:app）"
         )
         return 2
 

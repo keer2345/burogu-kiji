@@ -14,10 +14,16 @@ from app.database import init_db
 from app.rate_limit import AuthRateLimitMiddleware
 from app.token_revocation import revocation_store
 
-# uvicorn 只给自己的 logger 配 handler，app.* 的日志默认没有出口 ——
-# 之前加的 logger.warning（令牌校验失败、限流触发、吊销名单损坏）在本机
-# 一条都打不出来。这里补一个根 handler；uvicorn 的 logger 设置了
-# propagate=False，不会因此重复输出。LOG_LEVEL 可覆盖，默认 INFO。
+# ASGI 服务器（uvicorn / granian）只给自己的 logger 配 handler，app.* 的日志
+# 默认没有出口 —— 之前加的 logger.warning（令牌校验失败、限流触发、吊销名单
+# 损坏）在本机一条都打不出来。这里补一个根 handler。
+#
+# 服务器的 logger 都是 propagate=False（granian 的访问日志更是直接从 Rust 侧
+# 打到 stdout），不会因此重复输出。注意由此产生的两路输出：本行以下的
+# app.* 日志走 stderr（basicConfig 的默认），granian 自己的 INFO / 访问日志走
+# stdout —— 用 `> 文件` 只收 stdout 时看不到应用日志，重定向时别只收一路。
+#
+# LOG_LEVEL 可覆盖，默认 INFO。
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
