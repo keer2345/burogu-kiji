@@ -26,13 +26,21 @@ from PIL import Image, ImageDraw, ImageFont
 from app.cache import get_redis, redis_key
 from app.config import CAPTCHA_LENGTH, CAPTCHA_TTL_SECONDS
 
-# 去掉 0/O、1/I/L 这类肉眼易混的字符：验证码是用来"看"的，
-# 因为字形歧义让用户反复重试，比提高字符集更能拖累体验。
-_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+# 字符集：大小写字母 + 2-9，只剔除肉眼易混的那几个 ——
+# 大写里的 I / L / O，小写里的 i / l / o，以及数字 0 / 1。
+# 验证码是用来"看"的，字形歧义让用户反复重试，比字符集小更拖累体验。
+# （渲染时每个字符还会随机旋转 ±22°，字形越相似越容易被读错。）
+_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
 
 # 业务名。实际键名由 cache.redis_key 拼成 `burogu:captcha:<id>`，
 # 前缀统一由 cache 模块负责，这里不再自己拼。
 _KEY_PREFIX = "captcha"
+
+# 字号，以及每个字符单独旋转时用的正方形画布边长。画布比目标图高（40）
+# 一圈，是为了让旋转后的字符（含 g/j/p/q/y 的下伸部）不被切边 ——
+# 详见 render_png 里的注释。
+_FONT_SIZE = 26
+_CELL = 64
 
 # 按顺序取第一个能加载的字体；都失败则退回 Pillow 内置位图字体，
 # 界面会难看一点，但验证码功能不受影响。
@@ -74,16 +82,41 @@ def render_png(code: str, *, width: int = 120, height: int = 40) -> bytes:
             fill=_color(rnd, 150, 210),
         )
 
-    font = _font(26)
+    font = _font(_FONT_SIZE)
     slot = width / (len(code) + 1)
     for index, char in enumerate(code):
-        # 每个字符单独画在透明小图上再旋转贴回去：直接 draw.text 没法逐字倾斜
-        glyph = Image.new("RGBA", (40, height), (0, 0, 0, 0))
-        ImageDraw.Draw(glyph).text((6, 2), char, font=font, fill=_color(rnd, 25, 105))
-        glyph = glyph.rotate(rnd.uniform(-26, 26), resample=Image.Resampling.BICUBIC)
+        # 每个字符先画在独立小图上再旋转贴回来 —— 直接 draw.text 没法逐字倾斜。
+        #
+        # 小图取 64×64 而目标图只有 40 高，是刻意的：
+        # 1) 字符必须画在小图正中（anchor="mm"），旋转才绕字符自身中心转。早先是
+        #    画在左上角、绕画布中心转，两者不同心，字符会被甩出画布切掉 ——
+        #    当时字符集只有大写字母和数字，切掉的是空白所以看不出来；加了小写
+        #    之后 g/j/p/q/y 的下伸部正好落在被切的位置。
+        # 2) 尺寸 64 让 ±22° 旋转后的最大外接框（约 28×27）四周都留 6px 以上余量，
+        #    贴回 40 高的目标图时不会触边。
+        glyph = Image.new("RGBA", (_CELL, _CELL), (0, 0, 0, 0))
+        _draw_centered(
+            ImageDraw.Draw(glyph), char, font, _CELL / 2, _color(rnd, 25, 105)
+        )
+        glyph = glyph.rotate(
+            rnd.uniform(-22, 22),
+            resample=Image.Resampling.BICUBIC,
+            center=(_CELL / 2, _CELL / 2),
+        )
+        # 贴回目标图时按「墨迹外接框」定位，而不是按小图左上角：字符的墨迹本来
+        # 就不居中（j 带勾、x 没有），旋转后更不对称，按画布对齐会让某些字符
+        # 偶尔探出上下边界。先按框居中，再夹一次，保证墨迹一定落在图内。
+        box = glyph.getbbox()
+        if box is None:  # 空图（不该出现），跳过即可，不要为此抛错
+            continue
+        offset_y = (height - (box[3] - box[1])) // 2 - box[1]
+        offset_y = max(
+            -box[1],
+            min(offset_y + rnd.randint(-2, 2), height - 1 - box[3]),
+        )
         image.paste(
             glyph,
-            (int(slot * (index + 1)) - 20, rnd.randint(-2, 3)),
+            (int(slot * (index + 1)) - (box[0] + box[2]) // 2, offset_y),
             glyph,
         )
 
@@ -119,7 +152,12 @@ def consume_captcha(captcha_id: str, answer: str) -> bool:
     if expected is None:
         # 不存在 = 过期、已用过，或者 captchaId 是编的。三种情况一视同仁。
         return False
-    # 大小写不敏感：图片里的字符用户可能输成小写，没必要为此判错
+    # 大小写不敏感：图上字符有大小写两种写法，但旋转 + 抗锯齿之后用户
+    # 常常分不清 a/A，为此判错纯属为难人。
+    # 代价是 54 个字符的字符集在比对时被折成 31 种有效取值（23 大写 + 8 数字），
+    # 4 位仍有 31^4 ≈ 92 万种组合；配合 120 秒过期、一次一用、同 IP 5 次/分钟
+    # 的限流，撞库没有可行空间。若哪天要提高强度，先把这里改成大小写敏感，
+    # 同时得接受"用户必须照着大小写输入"的体验代价。
     return secrets.compare_digest(expected.upper(), answer.strip().upper())
 
 
@@ -130,6 +168,31 @@ def _key(captcha_id: str) -> str:
 
 def _color(rnd: random.Random, low: int, high: int) -> tuple[int, int, int]:
     return (rnd.randint(low, high), rnd.randint(low, high), rnd.randint(low, high))
+
+
+def _draw_centered(
+    draw: ImageDraw.ImageDraw,
+    char: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    center: float,
+    fill: tuple[int, int, int],
+) -> None:
+    """把单个字符画在画布正中（含下伸部的整体居中，不是基线居中）。
+
+    `anchor="mm"` 的纵向 "m" 是「上伸部与下伸部的中点」，对所有字符固定，
+    所以不同字母的基线仍然对齐，不会上下跳。位图后备字体不支持 anchor，
+    退化为按字号粗估位置 —— 难看但能认。
+    """
+    try:
+        draw.text((center, center), char, font=font, fill=fill, anchor="mm")
+    except ValueError:
+        size = getattr(font, "size", 11)
+        draw.text(
+            (center - size * 0.3, center - size * 0.6),
+            char,
+            font=font,
+            fill=fill,
+        )
 
 
 def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
