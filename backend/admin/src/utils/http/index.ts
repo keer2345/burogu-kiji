@@ -11,6 +11,7 @@ import type {
 } from "./types.d";
 import { stringify } from "qs";
 import { message } from "@/utils/message";
+import { resolveErrorMessage } from "./error";
 import { $t, transformI18n } from "@/plugins/i18n";
 import { getToken, formatToken } from "@/utils/auth";
 import { useUserStoreHook } from "@/store/modules/user";
@@ -150,6 +151,14 @@ class PureHttp {
       (error: PureHttpError) => {
         const $error = error;
         $error.isCancelRequest = Axios.isCancel($error);
+        // 把后端的 `detail` 搬到 `error.message` 上。全站页面统一写的是
+        // `message(e?.message ?? "操作失败")`，不改这一步的话，用户看到的是
+        // axios 的英文原文（"Request failed with status code 429"），
+        // 后端给的中文原因（"请求过于频繁，请稍后再试"）被丢掉了。
+        if (!$error.isCancelRequest) {
+          const text = resolveErrorMessage($error);
+          if (text) $error.message = text;
+        }
         // 所有的响应异常 区分来源为取消请求/非取消请求
         return Promise.reject($error);
       }

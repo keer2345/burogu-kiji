@@ -18,6 +18,7 @@ import LoginUpdate from "./components/LoginUpdate.vue";
 import LoginQrCode from "./components/LoginQrCode.vue";
 import { useUserStoreHook } from "@/store/modules/user";
 import { getCaptcha } from "@/api/user";
+import { errorText } from "@/utils/http/error";
 import { initRouter, getTopMenu } from "@/router/utils";
 import { bg, avatar, illustration } from "./utils/static";
 import { ref, toRaw, reactive, watch, computed, onMounted } from "vue";
@@ -80,9 +81,16 @@ const refreshCaptcha = async () => {
       captchaId.value = data.captchaId;
       captchaImage.value = data.image;
       ruleForm.verifyCode = "";
+    } else {
+      message(t("login.pureCaptchaFail"), { type: "error" });
     }
-  } catch {
-    message(transformI18n($t("login.pureCaptchaFail")), { type: "error" });
+  } catch (err) {
+    // 这里最常见的就是同一个 IP 把额度打满后的 429「请求过于频繁」。
+    // 早先直接弹通用文案，用户只会觉得「验证码坏了」而反复点击 ——
+    // 越点越久不恢复。所以优先用后端给的 detail。
+    message(errorText(err, transformI18n($t("login.pureCaptchaFail"))), {
+      type: "error"
+    });
   } finally {
     captchaLoading.value = false;
   }
@@ -117,15 +125,19 @@ const onLogin = async (formEl: FormInstance | undefined) => {
           });
         })
         .catch(err => {
-          // 后端会给出具体原因（验证码错误、用户名或密码错误、请求过于频繁），
-          // 比统一的「登录失败」有用得多；拿不到时再退回通用文案
-          const detail = err?.response?.data?.detail;
-          message(
-            typeof detail === "string" ? detail : t("login.pureLoginFail"),
-            { type: "error" }
-          );
-          // 验证码已随本次请求作废，无论失败原因是什么都要换一张
-          refreshCaptcha();
+          // store 在 code !== 0 时 reject 的是后端的 message 字符串；HTTP 错误
+          // 则是 Error，其 message 已被 http 拦截器换成后端 detail。两条都要认，
+          // 否则密码错、验证码错、限流会退化成同一句「登录失败」。
+          const text =
+            typeof err === "string"
+              ? err
+              : errorText(err, t("login.pureLoginFail"));
+          message(text, { type: "error" });
+
+          // 验证码会随本次请求作废，需要换一张 —— 但 429 是个例外：限流发生在
+          // 进入端点之前，验证码根本没被消费，此刻再请求一张只会再吃一次 429
+          // （还会和上面那条提示重复弹一次）。
+          if (err?.response?.status !== 429) refreshCaptcha();
         })
         .finally(() => {
           disabled.value = false;
