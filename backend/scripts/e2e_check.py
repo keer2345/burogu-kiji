@@ -758,6 +758,53 @@ def check_captcha_rate_limit(c: httpx.Client, chk: Checker) -> None:
     )
 
 
+def check_error_envelope(c: httpx.Client, chk: Checker) -> None:
+    """所有错误都走 `{code, message, data}`，与成功响应同一套信封。
+
+    这条契约是前端唯一的错误展示来源（`admin/src/utils/http/error.ts`）：
+    一旦某处退回 FastAPI 默认的 `{"detail": ...}`，前端就会弹回 axios 的
+    英文原文，而接口状态码和业务数据全都正常 —— 属于「测不出来但用户看得见」
+    的回归，所以在这里钉住三种来源：路由级 404、依赖注入里的 401、
+    pydantic 的 422。
+    """
+    print("== 错误信封 ==")
+
+    def shaped(r: httpx.Response, code: int) -> tuple[bool, str]:
+        try:
+            body = r.json()
+        except ValueError:
+            return False, f"非 JSON：{r.text[:80]}"
+        ok = (
+            r.status_code == code
+            and isinstance(body, dict)
+            and body.get("code") == code
+            and isinstance(body.get("message"), str)
+            and body["message"].strip() != ""
+            and "data" in body
+            and "detail" not in body
+        )
+        return ok, str(body)[:160]
+
+    cases = [
+        ("404 路由级", c.get("/api/definitely-not-here"), 404),
+        ("401 鉴权依赖", c.get("/api/posts/detail/1"), 401),
+        # 类型错的请求体在进入端点前就被拒，不会消耗验证码，也不占登录额度
+        ("422 校验", c.post("/api/auth/login", json={"username": 123}), 422),
+    ]
+    for label, resp, code in cases:
+        ok, detail = shaped(resp, code)
+        chk(f"{label} 走统一信封", ok, detail)
+
+    # 422 的 detail 明细放在 data.errors 里，前端靠 message 展示、靠它排查
+    body = c.post("/api/auth/login", json={}).json()
+    chk(
+        "422 带逐字段明细",
+        isinstance(body.get("data", {}).get("errors"), list)
+        and bool(body["data"]["errors"]),
+        str(body)[:160],
+    )
+
+
 def check_login_untouched(c: httpx.Client, chk: Checker) -> None:
     """登录接口只要求「行为没变」，不绑定具体状态码。
 
@@ -823,6 +870,7 @@ def main(argv: list[str] | None = None) -> int:
             check_likes(c, h, ha, post, chk)
             check_relations(c, h, cat, tag, post, chk)
             check_captcha_rate_limit(c, chk)
+            check_error_envelope(c, chk)
             check_login_untouched(c, chk)
         except RateWindowBusy as exc:
             cleanup()

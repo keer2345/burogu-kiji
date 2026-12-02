@@ -48,10 +48,10 @@ from typing import Any
 from fastapi import HTTPException, Request, status
 from redis.exceptions import RedisError
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse
 
 from app.cache import get_async_redis, get_redis, redis_key
 from app.config import RATE_LIMIT_BACKEND, RATE_LIMIT_ENABLED, RATE_LIMIT_TRUST_PROXY
+from app.errors import error_response
 
 logger = logging.getLogger(__name__)
 
@@ -410,9 +410,12 @@ class AuthRateLimitMiddleware(BaseHTTPMiddleware):
             key = f"middleware:{self.path_prefix}:{get_client_ip(request)}"
             allowed, retry_after = await limiter.ahit(key, self.limit, self.window)
             if not allowed:
-                return JSONResponse(
-                    {"detail": TOO_MANY_REQUESTS},
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                # 走统一的错误信封。这里的响应由中间件直接返回，不经过异常
+                # 处理器 —— 忘记统一的话，中间件限流仍然是 {"detail": ...}，
+                # 而装饰器限流是信封，同一种 429 两种形状。
+                return error_response(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    TOO_MANY_REQUESTS,
                     headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
                 )
         return await call_next(request)

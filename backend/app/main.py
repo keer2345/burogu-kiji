@@ -11,6 +11,7 @@ from app.api import api_router
 from app.cache import close_async_redis, close_redis, redis_status
 from app.config import CORS_ORIGINS
 from app.database import init_db
+from app.errors import install_error_handlers
 from app.rate_limit import AuthRateLimitMiddleware
 from app.token_revocation import revocation_store
 
@@ -58,6 +59,11 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+# 错误响应统一成 {code, message, data}，与成功响应同一套信封。
+# 必须在挂路由之前注册 —— 注册的是异常处理器，越早越不会漏。
+# 详见 app/errors.py 开头对「为什么状态码不动、只统一响应体」的说明。
+install_error_handlers(app)
 
 # 注意顺序：Starlette 后注册的中间件在外层。限流先注册、CORS 后注册，
 # 这样 CORS 位于最外层 —— 限流返回的 429 也会带上跨域头，

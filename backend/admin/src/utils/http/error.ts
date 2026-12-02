@@ -3,12 +3,15 @@ import type { AxiosError } from "axios";
 /**
  * 从失败响应里取出「能给人看」的那句话。
  *
- * 后端有两种响应信封，前端必须都认：
- * - 成功：`{ code: 0, message: "success", data: ... }`（各端点的 pydantic 模型）
- * - 失败：FastAPI 原生 `{ "detail": "..." }`，其中 422 校验错误的 detail 是数组
- *   `[{ loc: ["body", "name"], msg: "Field required", type: "missing" }]`
+ * 后端自 2026-12 起统一了一套信封（`backend/app/errors.py`），成功与失败同形：
  *
- * 不认这个，页面上弹出来的就是 axios 自己的英文文案
+ * - 成功：`{ code: 0, message: "success", data: ... }`
+ * - 失败：`{ code: <HTTP 状态码>, message: "<中文原因>", data: null | {...} }`
+ *   其中 422 的 `data.errors` 是逐字段明细，`message` 已经是拼好的人话。
+ *
+ * 仍然兼容旧形状（`{ "detail": "..." }` / HTTP 状态码兜底 / 网络层错误），
+ * 因为浏览器里可能还挂着旧 bundle，而部署先后顺序不受我们控制。
+ * 不解析这些，页面上弹出来的就是 axios 自己的英文文案
  * （"Request failed with status code 429"）—— 用户既不知道发生了什么，
  * 也不知道该等一会儿还是该改输入。
  */
@@ -50,9 +53,10 @@ function pickValidationText(detail: unknown[]): string | undefined {
 /**
  * 解析后端错误文案；拿不到可读文案时返回空串（由调用方决定兜底话术）。
  *
- * 优先级：`detail`（字符串）> `detail`（422 数组）> `message` > 状态码兜底 > 网络层。
- * `message` 排在 detail 之后，是因为将来若把错误也包成 `{code, message}`，
- * 两者会同时存在，而 detail 一直是 FastAPI 的一手信息。
+ * 优先级：`message`（统一信封）> `detail`（字符串）> `detail`（422 数组）
+ * > 状态码兜底 > 网络层。
+ * `message` 排第一，是因为后端已经把错误包成 `{code, message, data}`；
+ * `detail` 两条留着只为兼容还没更新的旧后端（浏览器里可能挂着旧 bundle）。
  */
 export function resolveErrorMessage(error: unknown): string {
   // store 在业务码非 0 时直接 reject 后端给的 message 字符串，不走 axios
@@ -75,14 +79,14 @@ export function resolveErrorMessage(error: unknown): string {
 
   if (data && typeof data === "object") {
     const { detail, message } = data as { detail?: unknown; message?: unknown };
+    const fromMessage = pickText(message);
+    if (fromMessage) return fromMessage;
     const fromDetail = pickText(detail);
     if (fromDetail) return fromDetail;
     if (Array.isArray(detail)) {
       const fromArray = pickValidationText(detail);
       if (fromArray) return fromArray;
     }
-    const fromMessage = pickText(message);
-    if (fromMessage) return fromMessage;
   }
 
   if (err?.code === "ECONNABORTED" || err?.code === "ETIMEDOUT") {
