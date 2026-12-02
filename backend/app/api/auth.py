@@ -12,6 +12,7 @@ from app.captcha import consume_captcha, create_captcha
 from app.config import (
     ACCESS_TOKEN_EXPIRE_HOURS,
     CAPTCHA_ENABLED,
+    CAPTCHA_RATE_LIMIT_PER_MINUTE,
     CAPTCHA_TTL_SECONDS,
     REFRESH_TOKEN_EXPIRE_DAYS,
 )
@@ -150,9 +151,25 @@ def _issue_session(
         f"默认 {CAPTCHA_TTL_SECONDS} 秒过期，且**只能使用一次** —— "
         "登录失败后需要重新获取。"
     ),
-    responses={503: {"description": "验证码服务（Redis）不可用"}},
+    responses={
+        429: {"description": "同一 IP 每分钟请求次数超限，按 Retry-After 等待后重试"},
+        503: {"description": "验证码服务（Redis）不可用"},
+    },
 )
-def get_captcha():
+# 同 IP 每分钟 5 次（CAPTCHA_RATE_LIMIT_PER_MINUTE 可调）。
+#
+# **必须 reset_on_success=False**：这个端点成功时就是 200，用默认的「成功即
+# 清零」会让计数每次都被抹平，等于完全没有限流。这是本仓库最容易踩的配置错误，
+# 所以单独写在这里而不是靠读装饰器定义去推断。
+#
+# 计数发生在进入函数体之前，因此 Redis 挂掉期间的重试风暴（全部 503）同样被计数，
+# 不会出现「服务越坏、被刷得越狠」。
+@rate_limit(
+    per_ip=CAPTCHA_RATE_LIMIT_PER_MINUTE,
+    ip_window=60,
+    reset_on_success=False,
+)
+def get_captcha(request: Request):
     try:
         captcha_id, image = create_captcha()
     except RedisError as exc:

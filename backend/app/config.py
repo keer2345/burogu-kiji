@@ -58,6 +58,10 @@ CAPTCHA_ENABLED = _env_flag("CAPTCHA_ENABLED", True)
 CAPTCHA_TTL_SECONDS = int(os.getenv("CAPTCHA_TTL_SECONDS", "120"))
 # 字符个数。4 位 32 字符表 ≈ 100 万种组合，配合 120 秒过期与登录限流足够。
 CAPTCHA_LENGTH = int(os.getenv("CAPTCHA_LENGTH", "4"))
+# 验证码接口的按 IP 限流（次/分钟）。每请求都要生成一张 PNG 并往 Redis 写
+# 一个键，成本远高于普通查询；限流既防刷也防把 Redis 打爆。
+# 放配置里便于压测时临时放宽，不需要改代码。
+CAPTCHA_RATE_LIMIT_PER_MINUTE = int(os.getenv("CAPTCHA_RATE_LIMIT_PER_MINUTE", "5"))
 
 # GitHub OAuth
 GITHUB_CLIENT_ID = os.environ.get("GITHUB_CLIENT_ID", "")
