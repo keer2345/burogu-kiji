@@ -1,6 +1,9 @@
 """汇总所有 API 子路由，main.py 只需 include_router(api_router) 即可"""
 
 from fastapi import APIRouter
+from app.api.comments import router as comments_router
+from app.api.messages import router as messages_router
+from app.api.chatters import router as chatters_router
 
 from app.api.albums import router as albums_router
 from app.api.auth import router as auth_router
@@ -26,3 +29,6 @@ api_router.include_router(friend_links_router)
 api_router.include_router(upload_router)
 api_router.include_router(albums_router)
 api_router.include_router(projects_router)
+api_router.include_router(comments_router)
+api_router.include_router(messages_router)
+api_router.include_router(chatters_router)

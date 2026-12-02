@@ -27,6 +27,21 @@ from app.schemas.site_config import (
     SiteConfigUpdate,
 )
 from app.schemas.tag import TagCreate, TagOut, TagUpdate
+from app.schemas.comment import (
+    CommentCreate,
+    CommentOut,
+    CommentAdminUpdate,
+    MessageCreate,
+    MessageOut,
+    MessageAdminUpdate,
+)
+from app.schemas.chatter import (
+    ChatterCreate,
+    ChatterUpdate,
+    ChatterOut,
+    ChatterCommentCreate,
+    ChatterCommentOut,
+)
 
 __all__ = [
     "CaptchaData",
@@ -65,4 +80,15 @@ __all__ = [
     "ProjectCreate",
     "ProjectUpdate",
     "ProjectOut",
+    "CommentCreate",
+    "CommentOut",
+    "CommentAdminUpdate",
+    "MessageCreate",
+    "MessageOut",
+    "MessageAdminUpdate",
+    "ChatterCreate",
+    "ChatterUpdate",
+    "ChatterOut",
+    "ChatterCommentCreate",
+    "ChatterCommentOut",
 ]

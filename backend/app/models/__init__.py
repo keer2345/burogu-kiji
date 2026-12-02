@@ -4,6 +4,9 @@ from app.models.post import Category, Post, PostLike, PostTag, Tag
 from app.models.project import Project
 from app.models.site_config import SiteConfig
 from app.models.user import User
+from app.models.comment import Comment
+from app.models.message import Message
+from app.models.chatter import Chatter, ChatterComment
 
 __all__ = [
     "User",
@@ -17,4 +20,8 @@ __all__ = [
     "Album",
     "Photo",
     "Project",
+    "Comment",
+    "Message",
+    "Chatter",
+    "ChatterComment",
 ]
