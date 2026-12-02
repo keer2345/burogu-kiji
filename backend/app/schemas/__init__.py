@@ -25,6 +25,7 @@ from app.schemas.site_config import (
     SiteConfigUpdate,
 )
 from app.schemas.tag import TagCreate, TagOut, TagUpdate
+from app.schemas.album import AlbumCreate, AlbumUpdate, AlbumOut, PhotoCreate, PhotoOut
 
 __all__ = [
     "CaptchaData",
@@ -55,4 +56,9 @@ __all__ = [
     "SiteConfigCreate",
     "SiteConfigUpdate",
     "SiteConfigOut",
+    "AlbumCreate",
+    "AlbumUpdate",
+    "AlbumOut",
+    "PhotoCreate",
+    "PhotoOut",
 ]
