@@ -1,14 +1,4 @@
 from app.schemas.album import AlbumCreate, AlbumOut, AlbumUpdate, PhotoCreate, PhotoOut
-from app.schemas.bookmark import (
-    BookmarkCategoryCreate,
-    BookmarkCategoryUpdate,
-    BookmarkCategoryOut,
-    BookmarkSiteCreate,
-    BookmarkSiteUpdate,
-    BookmarkSiteOut,
-    BookmarkFull,
-)
-
 from app.schemas.auth import (
     CaptchaData,
     CaptchaResponse,
@@ -22,6 +12,15 @@ from app.schemas.auth import (
     RefreshRequest,
     Token,
     UserInfo,
+)
+from app.schemas.bookmark import (
+    BookmarkCategoryCreate,
+    BookmarkCategoryOut,
+    BookmarkCategoryUpdate,
+    BookmarkFull,
+    BookmarkSiteCreate,
+    BookmarkSiteOut,
+    BookmarkSiteUpdate,
 )
 from app.schemas.category import CategoryCreate, CategoryOut, CategoryUpdate
 from app.schemas.chatter import (

@@ -1,49 +1,70 @@
-"""仪表盘数据接口"""
+"""仪表盘数据接口。
 
-from datetime import datetime, timedelta
-from fastapi import APIRouter, Depends
-from sqlmodel import Session, select, func, col
-from app.database import get_session
-from app.models import Post, Category, Tag, Comment, Message, Visitor
+只有管理员能看：统计口径包含草稿数、评论数、留言数、访客量与访客趋势，
+既是内部运营数据，也间接暴露「站里有多少待审内容」。
+"""
+
+from datetime import datetime, time, timedelta
+
+from fastapi import APIRouter
+from sqlmodel import col, func, select
+
+from app.deps import CurrentUser, SessionDep
+from app.models import Category, Comment, Message, Post, Tag, Visitor
 
 router = APIRouter(prefix="/api/dashboard", tags=["仪表盘"])
 
+# 趋势图天数（含今天）
+TREND_DAYS = 30
 
-@router.get("/stats")
-def get_dashboard_stats(session: Session = Depends(get_session)):
+
+@router.get(
+    "/stats",
+    summary="仪表盘统计",
+    description="总数、近 30 天文章/访客趋势、分类与浏览器分布。需要管理员令牌。",
+    responses={401: {"description": "请先登录"}},
+)
+def get_dashboard_stats(session: SessionDep, _: CurrentUser):
     now = datetime.now()
-    thirty_days_ago = now - timedelta(days=30)
+    today = now.date()
+    # 从 29 天前 00:00 起算 → 覆盖 [today-29, today]，正好 30 天。
+    # 旧写法用 now-30d 作起点、再循环 30 次，末位落在「昨天」，
+    # 今天的数据永远进不了图。
+    start_day = today - timedelta(days=TREND_DAYS - 1)
+    start_at = datetime.combine(start_day, time.min)
 
     # ── 总数统计 ──
     post_count = session.exec(
-        select(func.count()).where(Post.status == "published")
+        select(func.count()).select_from(Post).where(Post.status == "published")
     ).one()
-    draft_count = session.exec(select(func.count()).where(Post.status == "draft")).one()
-    category_count = session.exec(select(func.count(Category.id))).one()
-    tag_count = session.exec(select(func.count(Tag.id))).one()
-    comment_count = session.exec(select(func.count(Comment.id))).one()
-    message_count = session.exec(select(func.count(Message.id))).one()
-    visitor_count = session.exec(select(func.count(Visitor.id))).one()
+    draft_count = session.exec(
+        select(func.count()).select_from(Post).where(Post.status == "draft")
+    ).one()
+    category_count = session.exec(select(func.count()).select_from(Category)).one()
+    tag_count = session.exec(select(func.count()).select_from(Tag)).one()
+    comment_count = session.exec(select(func.count()).select_from(Comment)).one()
+    message_count = session.exec(select(func.count()).select_from(Message)).one()
+    visitor_count = session.exec(select(func.count()).select_from(Visitor)).one()
 
-    # ── 文章发布趋势（近 30 天） ──
+    # ── 文章发布趋势 ──
     post_rows = session.exec(
         select(
             func.date(Post.published_at).label("date"),
             func.count().label("count"),
         )
-        .where(col(Post.published_at) >= thirty_days_ago)
+        .where(col(Post.published_at) >= start_at)
         .where(Post.status == "published")
         .group_by(func.date(Post.published_at))
         .order_by(func.date(Post.published_at))
     ).all()
 
-    # ── 访客趋势（近 30 天） ──
+    # ── 访客趋势 ──
     visitor_rows = session.exec(
         select(
             func.date(Visitor.created_at).label("date"),
             func.count().label("count"),
         )
-        .where(col(Visitor.created_at) >= thirty_days_ago)
+        .where(col(Visitor.created_at) >= start_at)
         .group_by(func.date(Visitor.created_at))
         .order_by(func.date(Visitor.created_at))
     ).all()
@@ -63,14 +84,18 @@ def get_dashboard_stats(session: Session = Depends(get_session)):
         .order_by(func.count().desc())
     ).all()
 
-    # ── 补全 30 天空缺日期 ──
-    def fill_trend(rows):
-        row_map = {str(r[0]): r[1] for r in rows}
-        result = []
-        for i in range(30):
-            d = (thirty_days_ago + timedelta(days=i)).strftime("%Y-%m-%d")
-            result.append({"date": d, "count": row_map.get(d, 0)})
-        return result
+    def fill_trend(rows) -> list[dict]:
+        """把 SQL 的分组结果补齐成连续的 30 天（缺失日期填 0）。"""
+        # func.date() 在 Postgres 返回 date、在 SQLite 返回字符串，
+        # 统一 str() 之后再比对
+        row_map = {str(row[0]): row[1] for row in rows if row[0] is not None}
+        return [
+            {
+                "date": (start_day + timedelta(days=i)).isoformat(),
+                "count": row_map.get((start_day + timedelta(days=i)).isoformat(), 0),
+            }
+            for i in range(TREND_DAYS)
+        ]
 
     return {
         "counts": {

@@ -76,6 +76,9 @@ FIELD_TYPE_TEXT: dict[str, str] = {
     "literal_error": "取值不在允许范围内",
     "enum": "取值不在允许范围内",
     "json_invalid": "不是合法的 JSON",
+    # Query(ge=..., le=...) 越界：ctx 里带 ge/le，能拼出具体边界
+    "less_than_equal": "超出允许范围",
+    "greater_than_equal": "低于允许范围",
 }
 
 # 长度类错误的 ctx 里带着具体阈值，可以拼出「最多 2000 个字符」这种
@@ -85,6 +88,8 @@ _LENGTH_HINTS = {
     "string_too_short": ("min_length", "至少 {n} 个字符"),
     "too_long": ("max_length", "最多 {n} 项"),
     "too_short": ("min_length", "至少 {n} 项"),
+    "less_than_equal": ("le", "不能大于 {n}"),
+    "greater_than_equal": ("ge", "不能小于 {n}"),
 }
 
 
@@ -94,8 +99,10 @@ def _field_message(err_type: str, ctx: Any, raw: str) -> str:
     if hint and isinstance(ctx, dict):
         key, template = hint
         limit = ctx.get(key)
-        if isinstance(limit, int):
-            return template.format(n=limit)
+        # ge/le 的边界可能是 float（Query(le=1.5)），别因为类型判断漏掉
+        if isinstance(limit, (int, float)) and not isinstance(limit, bool):
+            n = int(limit) if float(limit).is_integer() else limit
+            return template.format(n=n)
     return FIELD_TYPE_TEXT.get(err_type, raw)
 
 

@@ -1,4 +1,5 @@
-"""分类 / 标签 / 文章 / 站点配置 / 友链 / 相册 / 项目 / 评论 / 留言 / 说说 全链路回归。
+"""分类 / 标签 / 文章 / 站点配置 / 友链 / 相册 / 项目 / 评论 / 留言 / 说说 /
+收藏夹 / 访客 / 仪表盘 全链路回归。
 
 需要先起服务（脚本会往库里写测试数据，跑完自动清理）：
 
@@ -51,6 +52,8 @@ if str(_BACKEND_DIR) not in sys.path:
 from app.database import engine  # noqa: E402
 from app.models import (  # noqa: E402
     Album,
+    BookmarkCategory,
+    BookmarkSite,
     Category,
     Chatter,
     ChatterComment,
@@ -66,6 +69,7 @@ from app.models import (  # noqa: E402
     SiteConfig,
     Tag,
     User,
+    Visitor,
 )
 from app.rate_limit import limiter  # noqa: E402
 from app.security import (  # noqa: E402
@@ -171,6 +175,19 @@ def cleanup() -> None:
             s.delete(album)
         for project in s.exec(select(Project).where(Project.slug.like("e2e%"))).all():
             s.delete(project)
+        # 收藏夹：先删分类下的站点，再删分类（外键没有级联删除）
+        for bcat in s.exec(
+            select(BookmarkCategory).where(BookmarkCategory.name.like("E2E%"))
+        ).all():
+            for bsite in s.exec(
+                select(BookmarkSite).where(BookmarkSite.category_id == bcat.id)
+            ).all():
+                s.delete(bsite)
+            s.delete(bcat)
+        # 访客：只删脚本自己写的行（record 时带的 x-path 前缀），
+        # 绝不能清空整表 —— 那是生产环境的访问日志
+        for visitor in s.exec(select(Visitor).where(Visitor.path.like("/e2e%"))).all():
+            s.delete(visitor)
         # 评论 / 留言 / 说说评论：**只删内容以 E2E 开头的行**（脚本写入的
         # 数据一律用这个前缀），绝不能 `select(model).all()` —— 那会把库里的
         # 真实评论一起清掉。自引用父指针要求先子后父，旧库的外键没有级联。
@@ -208,6 +225,9 @@ def counts() -> dict[str, int]:
         Chatter,
         ChatterComment,
         GitHubUser,
+        BookmarkCategory,
+        BookmarkSite,
+        Visitor,
     )
     with Session(engine) as s:
         return {m.__name__: len(s.exec(select(m)).all()) for m in models}
@@ -1418,6 +1438,300 @@ def check_chatters(c: httpx.Client, h: dict, gh_h: dict, chk: Checker) -> None:
     )
 
 
+# ---------------------------------------------------------------------- 收藏夹
+
+
+def check_bookmarks(c: httpx.Client, h: dict, chk: Checker) -> None:
+    print("== 收藏夹 ==")
+
+    # 收藏夹是前台导航页，读公开、写要管理员
+    chk("匿名可读收藏夹", c.get("/api/bookmarks").status_code == 200)
+    chk("匿名可读分类列表", c.get("/api/bookmarks/categories").status_code == 200)
+    chk(
+        "匿名建分类 401",
+        c.post("/api/bookmarks/categories", json={"name": "E2E-匿名"}).status_code
+        == 401,
+    )
+
+    r = c.post(
+        "/api/bookmarks/categories",
+        json={"name": "  E2E-收藏  ", "icon": "⭐", "description": "d", "sort": 3},
+        headers=h,
+    )
+    chk("建分类返回 201", r.status_code == 201, r.text[:160])
+    cat_id = r.json().get("id")
+    # 首尾空白必须归一，否则会积累出「看着一样」的两个分类
+    chk("分类名去除首尾空白", r.json().get("name") == "E2E-收藏", r.text[:120])
+    chk("分类带回 updated_at", bool(r.json().get("updated_at")), r.text[:120])
+
+    r = c.post(
+        "/api/bookmarks/sites",
+        json={
+            "category_id": cat_id,
+            "name": "E2E站点",
+            "url": "https://example.com",
+            # 空字符串项应被丢弃
+            "platforms": ["web", "app", ""],
+            "sort": 1,
+        },
+        headers=h,
+    )
+    chk("建站点返回 201", r.status_code == 201, r.text[:160])
+    site_id = r.json().get("id")
+    chk(
+        "platforms 数组往返且去空项",
+        r.json().get("platforms") == ["web", "app"],
+        r.text[:160],
+    )
+
+    r = c.get("/api/bookmarks")
+    tree = r.json() if r.status_code == 200 else []
+    mine = [x for x in tree if x["id"] == cat_id]
+    chk(
+        "公开收藏夹内嵌站点",
+        bool(mine) and [s["id"] for s in mine[0]["sites"]] == [site_id],
+        r.text[:200],
+    )
+    chk(
+        "公开收藏夹 platforms 是数组",
+        isinstance(mine[0]["sites"][0]["platforms"], list),
+    )
+
+    # 库里必须是 JSON 文本，不是 Python repr —— 前者才能被前端/其他语言解析
+    with Session(engine) as s:
+        raw = s.get(BookmarkSite, site_id)
+        chk(
+            "库内 platforms 存 JSON 文本",
+            isinstance(raw.platforms, str) and raw.platforms.startswith("["),
+            repr(raw.platforms),
+        )
+
+    r = c.get("/api/bookmarks/sites", params={"category_id": cat_id})
+    chk("按分类过滤站点", len(r.json()) == 1, r.text[:160])
+
+    # url 会被前台渲染成 <a href>，javascript: 等于同源 XSS
+    r = c.post(
+        "/api/bookmarks/sites",
+        json={"category_id": cat_id, "name": "x", "url": "javascript:alert(1)"},
+        headers=h,
+    )
+    chk("非 http(s) 的 url 返回 422", r.status_code == 422, r.text[:120])
+
+    r = c.post(
+        "/api/bookmarks/sites",
+        json={
+            "category_id": cat_id,
+            "name": "x",
+            "url": "https://a.example",
+            "platforms": ["p"] * 11,
+        },
+        headers=h,
+    )
+    chk("platforms 超 10 项返回 422", r.status_code == 422, r.text[:120])
+
+    r = c.post(
+        "/api/bookmarks/sites",
+        json={"category_id": 99999999, "name": "x", "url": "https://a.example"},
+        headers=h,
+    )
+    chk("站点指向不存在分类返回 404", r.status_code == 404, r.text[:120])
+
+    r = c.post("/api/bookmarks/categories", json={"name": "x" * 200}, headers=h)
+    chk("分类名超长返回 422", r.status_code == 422, r.text[:120])
+
+    # 显式 null 不能写进 NOT NULL 列：跳过即可，其余字段照常更新
+    r = c.put(
+        f"/api/bookmarks/categories/{cat_id}", json={"name": None, "sort": 9}, headers=h
+    )
+    chk(
+        "更新时 null 被忽略",
+        r.status_code == 200
+        and r.json().get("name") == "E2E-收藏"
+        and r.json().get("sort") == 9,
+        r.text[:160],
+    )
+
+    r = c.put(f"/api/bookmarks/sites/{site_id}", json={"platforms": []}, headers=h)
+    chk(
+        "更新 platforms 可清空",
+        r.status_code == 200 and r.json().get("platforms") == [],
+        r.text[:160],
+    )
+
+    r = c.put("/api/bookmarks/categories/99999999", json={"sort": 1}, headers=h)
+    chk("更新不存在分类返回 404", r.status_code == 404, r.text[:120])
+    r = c.put("/api/bookmarks/sites/99999999", json={"sort": 1}, headers=h)
+    chk("更新不存在站点返回 404", r.status_code == 404, r.text[:120])
+
+    # 脏数据：platforms 是 TEXT 存 JSON，手工改库写坏了不能让整页 500
+    from sqlalchemy import text as sa_text
+
+    with engine.begin() as conn:
+        conn.execute(
+            sa_text("update bookmark_site set platforms = 'not-json' where id = :i"),
+            {"i": site_id},
+        )
+    r = c.get("/api/bookmarks")
+    bad = [x for x in r.json() if x["id"] == cat_id] if r.status_code == 200 else []
+    chk(
+        "坏 JSON 不影响收藏夹",
+        r.status_code == 200 and bool(bad) and bad[0]["sites"][0]["platforms"] == [],
+        f"{r.status_code} {r.text[:160]}",
+    )
+
+    # 外键没有 ON DELETE CASCADE，只删父行会 500；正确做法是连带删站点
+    r = c.delete(f"/api/bookmarks/categories/{cat_id}", headers=h)
+    chk("删分类成功（连带站点）", r.status_code == 200, r.text[:160])
+    with Session(engine) as s:
+        left = s.exec(
+            select(BookmarkSite).where(BookmarkSite.category_id == cat_id)
+        ).all()
+    chk("删分类后无残留站点", len(left) == 0, f"残留 {len(left)} 条")
+    chk(
+        "重复删分类返回 404",
+        c.delete(f"/api/bookmarks/categories/{cat_id}", headers=h).status_code == 404,
+    )
+    chk(
+        "重复删站点返回 404",
+        c.delete(f"/api/bookmarks/sites/{site_id}", headers=h).status_code == 404,
+    )
+
+
+# ------------------------------------------------------------------------ 访客
+
+
+def check_visitors(c: httpx.Client, h: dict, chk: Checker) -> None:
+    print("== 访客 ==")
+
+    # 列表/计数/删除/清空都带着 IP 与精确位置，必须登录
+    chk("匿名读访客列表 401", c.get("/api/visitors").status_code == 401)
+    chk("匿名读访客总数 401", c.get("/api/visitors/count").status_code == 401)
+    chk("匿名删访客 401", c.delete("/api/visitors/1").status_code == 401)
+    # 这条最危险：匿名清空等于任何人都能抹掉全部访问日志
+    chk("匿名清空访客 401", c.delete("/api/visitors").status_code == 401)
+
+    r = c.post(
+        "/api/visitors/record",
+        headers={
+            "x-path": "/e2e-visit",
+            "user-agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
+            ),
+        },
+    )
+    chk("记录访问返回 201", r.status_code == 201, r.text[:160])
+
+    r = c.get("/api/visitors", headers=h)
+    rows = r.json().get("data", []) if r.status_code == 200 else []
+    mine = [x for x in rows if x["path"] == "/e2e-visit"]
+    chk("管理端能看到新记录", bool(mine), r.text[:160])
+    if mine:
+        row = mine[0]
+        chk("记录来源 IP 正确", row["ip"] == "127.0.0.1", row["ip"])
+        chk(
+            "UA 解析出浏览器/系统",
+            row["browser"] == "Chrome" and row["os"] == "Windows",
+            f"{row['browser']}/{row['os']}",
+        )
+        chk("内网 IP 不查归属地", row["city"] == "", row["city"])
+        vid = row["id"]
+    else:
+        vid = None
+
+    count = c.get("/api/visitors/count", headers=h).json().get("count")
+    chk("访客总数 >= 1", isinstance(count, int) and count >= 1, str(count))
+
+    r = c.get("/api/visitors", params={"page": 1, "size": 1}, headers=h)
+    chk("size=1 只返回一条", len(r.json().get("data", [])) == 1, r.text[:160])
+    chk(
+        "size 超上限返回 422",
+        c.get("/api/visitors", params={"size": 101}, headers=h).status_code == 422,
+    )
+    chk(
+        "page=0 返回 422",
+        c.get("/api/visitors", params={"page": 0}, headers=h).status_code == 422,
+    )
+
+    # 归属地接口本身是给匿名前台用的，内网地址返回空对象而不是报错
+    r = c.get("/api/visitors/location")
+    chk(
+        "匿名可取归属地且内网为空",
+        r.status_code == 200 and r.json().get("data") == {},
+        r.text[:160],
+    )
+
+    chk(
+        "删除不存在记录返回 404",
+        c.delete("/api/visitors/99999999", headers=h).status_code == 404,
+    )
+    if vid is not None:
+        chk(
+            "删除记录成功",
+            c.delete(f"/api/visitors/{vid}", headers=h).status_code == 200,
+        )
+        chk(
+            "重复删除返回 404",
+            c.delete(f"/api/visitors/{vid}", headers=h).status_code == 404,
+        )
+
+
+# ---------------------------------------------------------------------- 仪表盘
+
+
+def check_dashboard(c: httpx.Client, h: dict, chk: Checker) -> None:
+    print("== 仪表盘 ==")
+    from datetime import date, timedelta
+
+    # 含草稿数、待审内容量，属于内部运营数据
+    chk("匿名读仪表盘 401", c.get("/api/dashboard/stats").status_code == 401)
+
+    r = c.get("/api/dashboard/stats", headers=h)
+    chk("管理员可读仪表盘", r.status_code == 200, r.text[:200])
+    data = r.json() if r.status_code == 200 else {}
+
+    counts = data.get("counts", {})
+    keys = {"posts", "drafts", "categories", "tags", "comments", "messages", "visitors"}
+    chk("统计字段齐全", keys <= set(counts), str(sorted(counts)))
+    chk(
+        "统计值均为非负整数",
+        all(isinstance(counts.get(k), int) and counts[k] >= 0 for k in keys),
+        str(counts),
+    )
+
+    trend = data.get("post_trend", [])
+    chk("文章趋势 30 天", len(trend) == 30, str(len(trend)))
+    # 旧实现从 now-30d 起循环 30 次，末位落在昨天，今天的数据永远不显示
+    chk(
+        "趋势末位是今天",
+        bool(trend) and trend[-1]["date"] == date.today().isoformat(),
+        trend[-1]["date"] if trend else "空",
+    )
+    chk(
+        "趋势首尾相差 29 天",
+        bool(trend)
+        and trend[-1]["date"] == (date.today()).isoformat()
+        and trend[0]["date"] == (date.today() - timedelta(days=29)).isoformat(),
+        f"{trend[0]['date'] if trend else ''} → {trend[-1]['date'] if trend else ''}",
+    )
+    chk(
+        "趋势计数为非负整数",
+        all(isinstance(x["count"], int) and x["count"] >= 0 for x in trend),
+    )
+
+    chk("访客趋势 30 天", len(data.get("visitor_trend", [])) == 30)
+    chk(
+        "分类分布是 {name,value} 数组",
+        isinstance(data.get("category_distribution"), list)
+        and all({"name", "value"} <= set(x) for x in data["category_distribution"]),
+    )
+    chk(
+        "浏览器分布是 {name,value} 数组",
+        isinstance(data.get("browser_distribution"), list)
+        and all({"name", "value"} <= set(x) for x in data["browser_distribution"]),
+    )
+
+
 def check_upload_guard(c: httpx.Client, h: dict, chk: Checker) -> None:
     """上传接口的「守卫」层：路由在不在、鉴权生效没有、非法输入是否被拒。
 
@@ -1587,6 +1901,9 @@ def main(argv: list[str] | None = None) -> int:
             check_comments(c, h, gh_h, post, chk)
             check_messages(c, h, gh_h, chk)
             check_chatters(c, h, gh_h, chk)
+            check_bookmarks(c, h, chk)
+            check_visitors(c, h, chk)
+            check_dashboard(c, h, chk)
             check_upload_guard(c, h, chk)
             check_likes(c, h, ha, post, chk)
             check_relations(c, h, cat, tag, post, chk)

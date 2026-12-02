@@ -4,9 +4,11 @@ from fastapi import APIRouter
 
 from app.api.albums import router as albums_router
 from app.api.auth import router as auth_router
+from app.api.bookmarks import router as bookmarks_router
 from app.api.categories import router as categories_router
 from app.api.chatters import router as chatters_router
 from app.api.comments import router as comments_router
+from app.api.dashboard import router as dashboard_router
 from app.api.friend_links import router as friend_links_router
 from app.api.github_auth import router as github_auth_router
 from app.api.messages import router as messages_router
@@ -15,10 +17,7 @@ from app.api.projects import router as projects_router
 from app.api.site_config import router as site_config_router
 from app.api.tags import router as tags_router
 from app.api.upload import router as upload_router
-from app.api.bookmarks import router as bookmarks_router
 from app.api.visitors import router as visitors_router
-from app.api.dashboard import router as dashboard_router
-
 
 # 先建对象再挂子路由：写成 `api_router.include_router(...)` 在赋值之前，
 # 导入阶段就是 NameError，**整个应用起不来**（不是某个接口 404）。
